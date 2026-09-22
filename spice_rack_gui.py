@@ -1,12 +1,15 @@
+import os
+import json
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import messagebox
 import time
+
+CONFIG_FILE = "spice_config.json"
 
 # --- Touchscreen Color Palette & Fonts ---
 BG_COLOR = "#121212"
 CARD_COLOR = "#1E1E1E"
-ACCENT_COLOR = "#FF6F00"      # Warm spice orange
-ACCENT_MUTED = "#E65100"
+ACCENT_COLOR = "#FF6F00"
 TEXT_COLOR = "#FFFFFF"
 TEXT_MUTED = "#B0BEC5"
 ALERT_COLOR = "#D32F2F"
@@ -17,6 +20,7 @@ FONT_SUBHEADER = ("Helvetica", 13, "bold")
 FONT_BODY = ("Helvetica", 11)
 FONT_BTN = ("Helvetica", 11, "bold")
 FONT_LARGE_NUM = ("Helvetica", 28, "bold")
+
 
 class VirtualKeyboard(tk.Toplevel):
     """Touchscreen QWERTY on-screen keyboard popup."""
@@ -30,13 +34,13 @@ class VirtualKeyboard(tk.Toplevel):
         self.grab_set()
 
         keys = [
-            ['1','2','3','4','5','6','7','8','9','0','Back'],
-            ['Q','W','E','R','T','Y','U','I','O','P'],
-            ['A','S','D','F','G','H','J','K','L'],
-            ['Z','X','C','V','B','N','M','Space','Done']
+            ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', 'Back'],
+            ['Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P'],
+            ['A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L'],
+            ['Z', 'X', 'C', 'V', 'B', 'N', 'M', 'Space', 'Done']
         ]
 
-        for r_idx, row in enumerate(keys):
+        for row in keys:
             f = tk.Frame(self, bg=CARD_COLOR)
             f.pack(expand=True, fill="both", padx=5, pady=2)
             for k in row:
@@ -66,19 +70,11 @@ class SpiceApp(tk.Tk):
         self.configure(bg=BG_COLOR)
         self.resizable(False, False)
 
-        # Spice canister capacities (grams)
         self.max_capacity = 100.0
-        self.spices = {
-            1: {"name": "Paprika", "current": 85.0},
-            2: {"name": "Cumin", "current": 12.0},  # Trigger low alert
-            3: {"name": "Garlic Powder", "current": 60.0},
-            4: {"name": "Black Pepper", "current": 45.0},
-            5: {"name": "Oregano", "current": 8.0},  # Low alert
-            6: {"name": "Chili Flakes", "current": 70.0},
-            7: {"name": "Coriander", "current": 55.0},
-        }
+        self.spices = {}
+        for i in range(1, 8):
+            self.spices[i] = {"name": f"Spice {i}", "current": self.max_capacity}
 
-        # Preset spice blends
         self.seasonings = {
             "Taco Seasoning": {1: 0.4, 2: 0.3, 3: 0.2, 4: 0.1},
             "Italian Blend": {5: 0.6, 3: 0.4},
@@ -86,18 +82,16 @@ class SpiceApp(tk.Tk):
             "Steak Rub": {4: 0.6, 3: 0.4}
         }
 
-        # Navigation & Dispense state
         self.selected_item = None
         self.selected_is_seasoning = False
         self.target_slot_to_replace = None
         self.active_dispense_targets = {}
 
-        # Main dynamic container
         self.container = tk.Frame(self, bg=BG_COLOR)
         self.container.pack(fill="both", expand=True)
 
         self.frames = {}
-        for F in (HomeView, IndividualSpicesView, ReplaceSpiceSelectView,
+        for F in (InitialSetupView, HomeView, IndividualSpicesView, ReplaceSpiceSelectView,
                   ReplaceSpiceInputView, SeasoningsView, SeasoningSelectSpicesView,
                   SeasoningRatiosView, DispensePrepView, DispensingProgressView,
                   CapacityView, SettingsView):
@@ -109,7 +103,12 @@ class SpiceApp(tk.Tk):
         self.container.grid_rowconfigure(0, weight=1)
         self.container.grid_columnconfigure(0, weight=1)
 
-        self.show_frame("HomeView")
+        # Check startup config file
+        if os.path.exists(CONFIG_FILE):
+            self.load_config()
+            self.show_frame("HomeView")
+        else:
+            self.show_frame("InitialSetupView")
 
     def show_frame(self, page_name):
         frame = self.frames[page_name]
@@ -117,23 +116,111 @@ class SpiceApp(tk.Tk):
             frame.on_show()
         frame.tkraise()
 
+    def load_config(self):
+        try:
+            with open(CONFIG_FILE, "r") as f:
+                data = json.load(f)
+                for slot_str, name in data.items():
+                    slot_id = int(slot_str)
+                    if slot_id in self.spices:
+                        self.spices[slot_id]["name"] = name
+                        self.spices[slot_id]["current"] = 0.0 if name.upper() == "EMPTY" else self.max_capacity
+        except Exception as e:
+            messagebox.showerror("Config Error", f"Failed to load {CONFIG_FILE}: {e}")
+
+    def save_config(self, names_dict):
+        try:
+            with open(CONFIG_FILE, "w") as f:
+                json.dump(names_dict, f, indent=4)
+        except Exception as e:
+            messagebox.showerror("Save Error", f"Failed to save config: {e}")
+
     def get_low_spices(self):
-        return [f"{s['name']} (Slot {i})" for i, s in self.spices.items() if (s['current'] / self.max_capacity) < 0.2]
+        lows = []
+        for i, s in self.spices.items():
+            if s['name'].upper() != "EMPTY" and (s['current'] / self.max_capacity) < 0.2:
+                lows.append(f"{s['name']} (Slot {i})")
+        return lows
 
     def tare_scales(self):
-        """Simulate scale tare by resetting all canisters to full capacity (100.0 g)."""
+        """Reset all active non-empty canisters to 100.0g."""
         for s in self.spices.values():
-            s["current"] = self.max_capacity
+            if s["name"].upper() != "EMPTY":
+                s["current"] = self.max_capacity
 
 
-# --- UI Helper Components ---
 def create_nav_btn(parent, text, command, bg="#2A2A2A", fg="white", width=12, height=2):
     return tk.Button(parent, text=text, font=FONT_BTN, bg=bg, fg=fg,
                      activebackground=ACCENT_COLOR, relief="flat",
                      command=command, width=width, height=height, bd=0)
 
 
-# --- 1. Home View ---
+# --- Initial Setup View (Configures all 7 canisters on 800x480) ---
+class InitialSetupView(tk.Frame):
+    def __init__(self, parent, controller):
+        super().__init__(parent, bg=BG_COLOR)
+        self.controller = controller
+        self.slot_vars = {}
+
+        header = tk.Frame(self, bg=BG_COLOR)
+        header.pack(fill="x", padx=15, pady=8)
+        tk.Label(header, text="Initial Canister Configuration", font=FONT_HEADER, bg=BG_COLOR, fg=ACCENT_COLOR).pack(side="left")
+        tk.Label(header, text="Set labels for Canisters 1 - 7", font=FONT_BODY, bg=BG_COLOR, fg=TEXT_MUTED).pack(side="left", padx=15)
+
+        self.form_frame = tk.Frame(self, bg=CARD_COLOR, padx=10, pady=6)
+        self.form_frame.pack(fill="both", expand=True, padx=15, pady=2)
+
+        for i in range(1, 8):
+            var = tk.StringVar(value=f"Spice {i}")
+            self.slot_vars[i] = var
+
+            r_idx = i - 1
+            row = tk.Frame(self.form_frame, bg=CARD_COLOR)
+            row.pack(fill="x", expand=True, pady=1)
+
+            lbl = tk.Label(row, text=f"Slot {i}:", font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_COLOR, width=8, anchor="w")
+            lbl.pack(side="left")
+
+            entry = tk.Entry(row, textvariable=var, font=FONT_BODY, bg="#2A2A2A", fg="white", insertbackground="white")
+            entry.pack(side="left", fill="x", expand=True, padx=4)
+
+            kb_btn = tk.Button(row, text="KB", font=("Helvetica", 9, "bold"), bg="#444", fg="white",
+                               relief="flat", width=4,
+                               command=lambda v=var, slot=i: VirtualKeyboard(self, v, f"Canister {slot} Name"))
+            kb_btn.pack(side="left", padx=3)
+
+            empty_btn = tk.Button(row, text="EMPTY", font=("Helvetica", 9, "bold"), bg="#37474F", fg="#FF8A80",
+                                  relief="flat", width=6,
+                                  command=lambda v=var: v.set("EMPTY"))
+            empty_btn.pack(side="left", padx=3)
+
+        bottom = tk.Frame(self, bg=BG_COLOR)
+        bottom.pack(fill="x", padx=15, pady=8)
+
+        self.save_btn = tk.Button(bottom, text="SAVE CONFIG & START", font=FONT_BTN, bg=ACCENT_COLOR, fg="white",
+                                  relief="flat", height=2, command=self.save_and_continue)
+        self.save_btn.pack(fill="x")
+
+    def on_show(self):
+        for i in range(1, 8):
+            current_name = self.controller.spices[i]["name"]
+            self.slot_vars[i].set(current_name)
+
+    def save_and_continue(self):
+        save_data = {}
+        for i in range(1, 8):
+            val = self.slot_vars[i].get().strip()
+            name = val if val else "EMPTY"
+            save_data[str(i)] = name
+            self.controller.spices[i]["name"] = name
+            self.controller.spices[i]["current"] = 0.0 if name.upper() == "EMPTY" else self.controller.max_capacity
+
+        self.controller.save_config(save_data)
+        messagebox.showinfo("Config Saved", f"Config successfully written to {CONFIG_FILE}.")
+        self.controller.show_frame("HomeView")
+
+
+# --- Home View ---
 class HomeView(tk.Frame):
     def __init__(self, parent, controller):
         super().__init__(parent, bg=BG_COLOR)
@@ -165,18 +252,23 @@ class HomeView(tk.Frame):
                                    bg=CARD_COLOR, fg=ACCENT_COLOR, padx=10, pady=10)
         status_box.pack(fill="both", expand=True)
 
-        tk.Label(status_box, text="7 Canisters Loaded\nDispenser Ready (Sequential Mode)\nHardware Status: OK",
-                 font=FONT_BODY, bg=CARD_COLOR, fg=TEXT_MUTED, justify="left").pack(anchor="w")
+        self.status_lbl = tk.Label(status_box, text="", font=FONT_BODY, bg=CARD_COLOR, fg=TEXT_MUTED, justify="left")
+        self.status_lbl.pack(anchor="w")
 
     def on_show(self):
         lows = self.controller.get_low_spices()
         if lows:
-            self.alert_label.config(text=f"Low spice quantity detected:\n- " + "\n- ".join(lows), fg="#FF8A80")
+            self.alert_label.config(text="Low spice quantity detected:\n- " + "\n- ".join(lows), fg="#FF8A80")
         else:
-            self.alert_label.config(text="All spice canisters adequately filled.", fg=SUCCESS_COLOR)
+            self.alert_label.config(text="All active spice canisters adequately filled.", fg=SUCCESS_COLOR)
+
+        active_count = sum(1 for s in self.controller.spices.values() if s["name"].upper() != "EMPTY")
+        self.status_lbl.config(
+            text=f"Loaded Canisters: {active_count} of 7 Active\nConfig: {CONFIG_FILE}\nDispenser: Sequential Ready\nStatus: OK"
+        )
 
 
-# --- 2. Individual Spices View ---
+# --- Individual Spices View ---
 class IndividualSpicesView(tk.Frame):
     def __init__(self, parent, controller):
         super().__init__(parent, bg=BG_COLOR)
@@ -203,9 +295,13 @@ class IndividualSpicesView(tk.Frame):
         for slot_id, data in self.controller.spices.items():
             r = 0 if slot_id <= 4 else 1
             c = (slot_id - 1) % 4
-            btn = tk.Button(cards, text=f"{data['name']}\n\n{data['current']:.1f}g left",
-                            font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_COLOR, relief="ridge", bd=2,
-                            activebackground=ACCENT_COLOR,
+            is_empty = data['name'].upper() == "EMPTY"
+            display_text = f"Slot {slot_id}\n[EMPTY]" if is_empty else f"{data['name']}\n\n{data['current']:.1f}g left"
+            btn_bg = "#262626" if is_empty else CARD_COLOR
+            btn_state = "disabled" if is_empty else "normal"
+
+            btn = tk.Button(cards, text=display_text, font=FONT_BTN, bg=btn_bg, fg=TEXT_COLOR, relief="ridge", bd=2,
+                            activebackground=ACCENT_COLOR, state=btn_state,
                             command=lambda sid=slot_id: self.select_spice(sid))
             btn.grid(row=r, column=c, padx=6, pady=6, sticky="nsew")
             cards.grid_columnconfigure(c, weight=1)
@@ -217,7 +313,7 @@ class IndividualSpicesView(tk.Frame):
         self.controller.show_frame("DispensePrepView")
 
 
-# --- 3. Change Spice Workflow ---
+# --- Change Spice Workflow ---
 class ReplaceSpiceSelectView(tk.Frame):
     def __init__(self, parent, controller):
         super().__init__(parent, bg=BG_COLOR)
@@ -266,18 +362,23 @@ class ReplaceSpiceInputView(tk.Frame):
         create_nav_btn(side, "Cancel", lambda: controller.show_frame("IndividualSpicesView")).pack(fill="x", pady=6, padx=5)
 
         center = tk.Frame(self, bg=BG_COLOR)
-        center.pack(side="right", fill="both", expand=True, padx=20, pady=30)
+        center.pack(side="right", fill="both", expand=True, padx=20, pady=25)
 
         self.title_lbl = tk.Label(center, text="Enter New Spice Name", font=FONT_HEADER, bg=BG_COLOR, fg=TEXT_COLOR)
-        self.title_lbl.pack(pady=10)
+        self.title_lbl.pack(pady=8)
 
         self.entry = tk.Entry(center, textvariable=self.new_name_var, font=FONT_HEADER, bg=CARD_COLOR, fg=TEXT_COLOR, insertbackground="white")
-        self.entry.pack(pady=10, fill="x")
+        self.entry.pack(pady=8, fill="x")
 
-        tk.Button(center, text="Show Touch Keyboard", font=FONT_BODY, bg="#333", fg="white",
-                  command=lambda: VirtualKeyboard(self, self.new_name_var, "Spice Name")).pack(pady=5)
+        btn_row = tk.Frame(center, bg=BG_COLOR)
+        btn_row.pack(pady=5)
 
-        create_nav_btn(center, "Save & Reset Capacity", self.save_spice, bg=ACCENT_COLOR, fg="white").pack(pady=15)
+        tk.Button(btn_row, text="Keyboard", font=FONT_BODY, bg="#333", fg="white",
+                  command=lambda: VirtualKeyboard(self, self.new_name_var, "Spice Name")).pack(side="left", padx=5)
+        tk.Button(btn_row, text="EMPTY", font=FONT_BODY, bg="#37474F", fg="#FF8A80",
+                  command=lambda: self.new_name_var.set("EMPTY")).pack(side="left", padx=5)
+
+        create_nav_btn(center, "Save & Update Config", self.save_spice, bg=ACCENT_COLOR, fg="white", width=20).pack(pady=15)
 
     def on_show(self):
         slot = self.controller.target_slot_to_replace
@@ -289,13 +390,21 @@ class ReplaceSpiceInputView(tk.Frame):
         name = self.new_name_var.get().strip()
         if name:
             slot = self.controller.target_slot_to_replace
-            self.controller.spices[slot] = {"name": name, "current": self.controller.max_capacity}
+            is_empty = name.upper() == "EMPTY"
+            self.controller.spices[slot] = {
+                "name": name,
+                "current": 0.0 if is_empty else self.controller.max_capacity
+            }
+            # Save updated config
+            current_config = {str(k): v["name"] for k, v in self.controller.spices.items()}
+            self.controller.save_config(current_config)
+
             self.controller.show_frame("IndividualSpicesView")
         else:
-            messagebox.showwarning("Empty Name", "Please enter a valid spice name.")
+            messagebox.showwarning("Empty Name", "Please enter a spice name or click EMPTY.")
 
 
-# --- 4. Seasonings Hub & Creator ---
+# --- Seasonings Hub & Creator ---
 class SeasoningsView(tk.Frame):
     def __init__(self, parent, controller):
         super().__init__(parent, bg=BG_COLOR)
@@ -315,7 +424,6 @@ class SeasoningsView(tk.Frame):
             w.destroy()
 
         tk.Label(self.body, text="Pre-Mixed Seasoning Blends", font=FONT_HEADER, bg=BG_COLOR, fg=TEXT_COLOR).pack(anchor="w", pady=5)
-
         cards = tk.Frame(self.body, bg=BG_COLOR)
         cards.pack(fill="both", expand=True)
 
@@ -365,7 +473,13 @@ class SeasoningSelectSpicesView(tk.Frame):
         for slot_id, data in self.controller.spices.items():
             r = 0 if slot_id <= 4 else 1
             c = (slot_id - 1) % 4
-            btn = tk.Button(cards, text=data['name'], font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_COLOR, relief="groove",
+            is_empty = data['name'].upper() == "EMPTY"
+
+            btn = tk.Button(cards, text=data['name'], font=FONT_BTN,
+                            bg="#262626" if is_empty else CARD_COLOR,
+                            fg="#777" if is_empty else TEXT_COLOR,
+                            state="disabled" if is_empty else "normal",
+                            relief="groove",
                             command=lambda s=slot_id: self.toggle_selection(s))
             btn.grid(row=r, column=c, padx=6, pady=6, sticky="nsew")
             self.btn_refs[slot_id] = btn
@@ -382,7 +496,7 @@ class SeasoningSelectSpicesView(tk.Frame):
 
     def proceed(self):
         if len(self.selected_slots) < 2:
-            messagebox.showinfo("Select More", "A seasoning blend requires at least 2 spices.")
+            messagebox.showinfo("Select More", "A seasoning blend requires at least 2 active spices.")
             return
         self.controller.temp_seasoning_slots = list(self.selected_slots)
         self.controller.show_frame("SeasoningRatiosView")
@@ -446,7 +560,7 @@ class SeasoningRatiosView(tk.Frame):
         self.controller.show_frame("SeasoningsView")
 
 
-# --- 5. Dispense Quantity Selector (Logarithmic Acceleration) ---
+# --- Dispense Prep View (Logarithmic Acceleration) ---
 class DispensePrepView(tk.Frame):
     def __init__(self, parent, controller):
         super().__init__(parent, bg=BG_COLOR)
@@ -490,7 +604,8 @@ class DispensePrepView(tk.Frame):
 
     def on_show(self):
         item = self.controller.selected_item
-        self.title_lbl.config(text=f"Dispensing: {item if self.controller.selected_is_seasoning else self.controller.spices[item]['name']}")
+        name_str = item if self.controller.selected_is_seasoning else self.controller.spices[item]['name']
+        self.title_lbl.config(text=f"Dispensing: {name_str}")
         self.grams = 5.0
         self.update_label()
         self.error_lbl.config(text="")
@@ -524,6 +639,9 @@ class DispensePrepView(tk.Frame):
                 requirements[slot] = self.grams * ratio
 
         for slot, needed in requirements.items():
+            if self.controller.spices[slot]["name"].upper() == "EMPTY":
+                self.error_lbl.config(text=f"Slot {slot} is marked EMPTY! Cannot dispense.")
+                return
             if self.controller.spices[slot]["current"] < needed:
                 self.error_lbl.config(
                     text=f"INSUFFICIENT SPICE: {self.controller.spices[slot]['name']}\nNeeds {needed:.1f}g, only {self.controller.spices[slot]['current']:.1f}g left!"
@@ -534,7 +652,7 @@ class DispensePrepView(tk.Frame):
         self.controller.show_frame("DispensingProgressView")
 
 
-# --- 6. Live Sequential Dispensing Progress ---
+# --- Live Sequential Dispensing Progress ---
 class DispensingProgressView(tk.Frame):
     def __init__(self, parent, controller):
         super().__init__(parent, bg=BG_COLOR)
@@ -547,7 +665,6 @@ class DispensingProgressView(tk.Frame):
         self.status_title = tk.Label(self, text="Dispensing in Progress...", font=FONT_HEADER, bg=BG_COLOR, fg=ACCENT_COLOR)
         self.status_title.pack(pady=6)
 
-        # Canister Progress Display (Wireframe Slide 9)
         self.bar_container = tk.Frame(self, bg=BG_COLOR)
         self.bar_container.pack(fill="both", expand=True, padx=10, pady=5)
 
@@ -570,13 +687,11 @@ class DispensingProgressView(tk.Frame):
     def on_show(self):
         self.cancel_btn.config(state="normal", text="CANCEL DISPENSING")
 
-        # Initialize visual canisters
         for slot_id, widgets in self.bars.items():
             name = self.controller.spices[slot_id]['name']
             widgets["label"].config(text=name)
             self.draw_progress(widgets["canvas"], 0.0, active=False)
 
-        # Build sequential queue
         self.sequential_queue = list(self.controller.active_dispense_targets.keys())
         self.start_next_spice()
 
@@ -603,12 +718,9 @@ class DispensingProgressView(tk.Frame):
 
     def step_current_spice(self):
         if self.slot_progress >= 100.0:
-            # Mark current canister complete and deduct inventory
             self.draw_progress(self.bars[self.current_slot]["canvas"], 100.0, active=True)
             needed = self.controller.active_dispense_targets[self.current_slot]
             self.controller.spices[self.current_slot]["current"] = max(0.0, self.controller.spices[self.current_slot]["current"] - needed)
-            
-            # Brief pause before starting the next canister
             self.dispense_timer = self.after(300, self.start_next_spice)
             return
 
@@ -620,7 +732,6 @@ class DispensingProgressView(tk.Frame):
         if hasattr(self, 'dispense_timer'):
             self.after_cancel(self.dispense_timer)
 
-        # Deduct partial amount from the currently dispensing slot
         if self.current_slot and self.slot_progress < 100.0:
             partial_fraction = self.slot_progress / 100.0
             needed = self.controller.active_dispense_targets[self.current_slot]
@@ -635,7 +746,7 @@ class DispensingProgressView(tk.Frame):
         self.controller.show_frame("HomeView")
 
 
-# --- 7. Dedicated Current Capacity View ---
+# --- Dedicated Current Capacity View ---
 class CapacityView(tk.Frame):
     def __init__(self, parent, controller):
         super().__init__(parent, bg=BG_COLOR)
@@ -645,8 +756,6 @@ class CapacityView(tk.Frame):
         side.pack(side="left", fill="y", padx=5, pady=5)
         side.pack_propagate(False)
         create_nav_btn(side, "Home", lambda: controller.show_frame("HomeView")).pack(fill="x", pady=6, padx=5)
-        
-        # Dedicated Tare Button on Capacity screen
         create_nav_btn(side, "Tare Scales\n(Reset 100g)", self.on_tare, bg=ACCENT_COLOR).pack(fill="x", pady=6, padx=5)
 
         self.container = tk.Frame(self, bg=BG_COLOR)
@@ -664,28 +773,31 @@ class CapacityView(tk.Frame):
         rack.pack(fill="both", expand=True, pady=10)
 
         for slot_id, s in self.controller.spices.items():
-            pct = (s["current"] / self.controller.max_capacity) * 100.0
+            is_empty = s["name"].upper() == "EMPTY"
+            pct = 0.0 if is_empty else (s["current"] / self.controller.max_capacity) * 100.0
+
             col = tk.Frame(rack, bg=CARD_COLOR, padx=4, pady=6)
             col.pack(side="left", fill="both", expand=True, padx=3)
 
             canvas = tk.Canvas(col, bg="#262626", highlightthickness=0, width=50, height=180)
             canvas.pack(fill="both", expand=True, pady=4)
 
-            bar_color = ALERT_COLOR if pct < 20 else SUCCESS_COLOR
+            bar_color = "#333333" if is_empty else (ALERT_COLOR if pct < 20 else SUCCESS_COLOR)
             h = 180
             fill_h = h * (pct / 100.0)
             canvas.create_rectangle(0, h - fill_h, 80, h, fill=bar_color, outline="")
 
-            tk.Label(col, text=f"{pct:.0f}%\n({s['current']:.0f}g)", font=("Helvetica", 9), bg=CARD_COLOR, fg=TEXT_MUTED).pack()
+            info_text = "EMPTY\n(0g)" if is_empty else f"{pct:.0f}%\n({s['current']:.0f}g)"
+            tk.Label(col, text=info_text, font=("Helvetica", 9), bg=CARD_COLOR, fg=TEXT_MUTED).pack()
             tk.Label(col, text=s["name"], font=("Helvetica", 9, "bold"), bg=CARD_COLOR, fg=TEXT_COLOR, wraplength=70).pack(side="bottom")
 
     def on_tare(self):
         self.controller.tare_scales()
         self.on_show()
-        messagebox.showinfo("Tare Complete", "All scales calibrated and reset to 100.0g.")
+        messagebox.showinfo("Tare Complete", "Active canisters calibrated and reset to 100.0g.")
 
 
-# --- 8. Creative Settings View ---
+# --- Settings View ---
 class SettingsView(tk.Frame):
     def __init__(self, parent, controller):
         super().__init__(parent, bg=BG_COLOR)
@@ -704,17 +816,17 @@ class SettingsView(tk.Frame):
         grid = tk.Frame(body, bg=BG_COLOR)
         grid.pack(fill="both", expand=True, pady=10)
 
-        tk.Button(grid, text="Tare Scales / Zero Load Cells\n(Reset All to 100g)", font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_COLOR,
-                  command=self.handle_tare).grid(row=0, column=0, padx=10, pady=10, sticky="nsew")
+        tk.Button(grid, text="Re-run Setup Wizard\n(Configure All 7)", font=FONT_BTN, bg=CARD_COLOR, fg=ACCENT_COLOR,
+                  command=lambda: controller.show_frame("InitialSetupView")).grid(row=0, column=0, padx=10, pady=10, sticky="nsew")
+
+        tk.Button(grid, text="Tare Scales / Zero Load Cells\n(Reset Active to 100g)", font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_COLOR,
+                  command=self.handle_tare).grid(row=0, column=1, padx=10, pady=10, sticky="nsew")
 
         tk.Button(grid, text="Purge / Clean Motors", font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_COLOR,
-                  command=lambda: messagebox.showinfo("Cleaning Cycle", "Running 5-second pulse purge across all augers...")).grid(row=0, column=1, padx=10, pady=10, sticky="nsew")
-
-        tk.Button(grid, text="Motor Sequence Mode:\nSEQUENTIAL (Active)", font=FONT_BTN, bg=CARD_COLOR, fg=ACCENT_COLOR,
-                  command=lambda: messagebox.showinfo("Sequence Mode", "Sequential mode is locked to prevent motor power draw spikes.")).grid(row=1, column=0, padx=10, pady=10, sticky="nsew")
+                  command=lambda: messagebox.showinfo("Cleaning Cycle", "Running 5-second pulse purge across active augers...")).grid(row=1, column=0, padx=10, pady=10, sticky="nsew")
 
         tk.Button(grid, text="System Info (Pi Diagnostics)", font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_COLOR,
-                  command=lambda: messagebox.showinfo("Hardware", "Host: Raspberry Pi\nResolution: 800x480\nMotor Driver: I2C (Simulated)")).grid(row=1, column=1, padx=10, pady=10, sticky="nsew")
+                  command=lambda: messagebox.showinfo("Diagnostics", f"Config File: {CONFIG_FILE}\nResolution: 800x480\nMotor Mode: Sequential")).grid(row=1, column=1, padx=10, pady=10, sticky="nsew")
 
         grid.grid_columnconfigure(0, weight=1)
         grid.grid_columnconfigure(1, weight=1)
@@ -723,7 +835,7 @@ class SettingsView(tk.Frame):
 
     def handle_tare(self):
         self.controller.tare_scales()
-        messagebox.showinfo("Calibration", "Zero point calibrated. All canisters reset to 100.0g.")
+        messagebox.showinfo("Calibration", "Zero point calibrated. Active canisters reset to 100.0g.")
 
 
 if __name__ == "__main__":
