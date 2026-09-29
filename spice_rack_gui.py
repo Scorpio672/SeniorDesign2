@@ -3,8 +3,65 @@ import json
 import tkinter as tk
 from tkinter import messagebox
 import time
+import lgpio
 
 CONFIG_FILE = "spice_config.json"
+
+# --- Hardware Setup (Raspberry Pi 5 RP1 Chip) ---
+DT_PIN = 2   # GPIO 2 (Physical Pin 3)
+SCK_PIN = 3  # GPIO 3 (Physical Pin 5)
+
+try:
+    h = lgpio.gpiochip_open(4)
+    lgpio.gpio_claim_input(h, DT_PIN)
+    lgpio.gpio_claim_output(h, SCK_PIN)
+    lgpio.gpio_write(h, SCK_PIN, 0)
+    HW_CONNECTED = True
+except Exception as e:
+    print(f"Warning: Hardware init failed ({e}). Run on Pi 5 with lgpio installed.")
+    HW_CONNECTED = False
+
+def read_hx711():
+    """Reads 24 bits of data from the HX711."""
+    if not HW_CONNECTED:
+        return 0
+        
+    while lgpio.gpio_read(h, DT_PIN) == 1:
+        time.sleep(0.001)
+
+    count = 0
+    for _ in range(24):
+        lgpio.gpio_write(h, SCK_PIN, 1)
+        count = count << 1
+        if lgpio.gpio_read(h, DT_PIN) == 1:
+            count += 1
+        lgpio.gpio_write(h, SCK_PIN, 0)
+
+    # 25th pulse for 128 gain
+    lgpio.gpio_write(h, SCK_PIN, 1)
+    lgpio.gpio_write(h, SCK_PIN, 0)
+
+    # Convert 2's complement
+    if count & 0x800000:
+        count -= 0x1000000
+
+    return count
+
+def get_average(readings=3):
+    """Takes multiple readings, filters out massive jumps, and averages them."""
+    if not HW_CONNECTED:
+        return 0
+        
+    valid_readings = []
+    
+    while len(valid_readings) < readings:
+        val = read_hx711()
+        if val != 8388607 and val != -8388608 and val != 0:
+            valid_readings.append(val)
+        time.sleep(0.01)
+        
+    return sum(valid_readings) / len(valid_readings)
+
 
 # --- Touchscreen Color Palette & Fonts ---
 BG_COLOR = "#121212"
@@ -23,7 +80,6 @@ FONT_LARGE_NUM = ("Helvetica", 28, "bold")
 
 
 class VirtualKeyboard(tk.Toplevel):
-    """Touchscreen QWERTY on-screen keyboard popup."""
     def __init__(self, parent, target_var, title="Enter Text"):
         super().__init__(parent)
         self.target_var = target_var
@@ -94,7 +150,7 @@ class SpiceApp(tk.Tk):
         for F in (InitialSetupView, HomeView, IndividualSpicesView, ReplaceSpiceSelectView,
                   ReplaceSpiceInputView, SeasoningsView, SeasoningSelectSpicesView,
                   SeasoningRatiosView, DispensePrepView, DispensingProgressView,
-                  CapacityView, SettingsView):
+                  CapacityView, SettingsView, LoadCellDebugView):
             page_name = F.__name__
             frame = F(parent=self.container, controller=self)
             self.frames[page_name] = frame
@@ -103,7 +159,6 @@ class SpiceApp(tk.Tk):
         self.container.grid_rowconfigure(0, weight=1)
         self.container.grid_columnconfigure(0, weight=1)
 
-        # Check startup config file
         if os.path.exists(CONFIG_FILE):
             self.load_config()
             self.show_frame("HomeView")
@@ -143,7 +198,6 @@ class SpiceApp(tk.Tk):
         return lows
 
     def tare_scales(self):
-        """Reset all active non-empty canisters to 100.0g."""
         for s in self.spices.values():
             if s["name"].upper() != "EMPTY":
                 s["current"] = self.max_capacity
@@ -155,7 +209,7 @@ def create_nav_btn(parent, text, command, bg="#2A2A2A", fg="white", width=12, he
                      command=command, width=width, height=height, bd=0)
 
 
-# --- Initial Setup View (Configures all 7 canisters on 800x480) ---
+# --- Initial Setup View ---
 class InitialSetupView(tk.Frame):
     def __init__(self, parent, controller):
         super().__init__(parent, bg=BG_COLOR)
@@ -174,7 +228,6 @@ class InitialSetupView(tk.Frame):
             var = tk.StringVar(value=f"Spice {i}")
             self.slot_vars[i] = var
 
-            r_idx = i - 1
             row = tk.Frame(self.form_frame, bg=CARD_COLOR)
             row.pack(fill="x", expand=True, pady=1)
 
@@ -395,7 +448,6 @@ class ReplaceSpiceInputView(tk.Frame):
                 "name": name,
                 "current": 0.0 if is_empty else self.controller.max_capacity
             }
-            # Save updated config
             current_config = {str(k): v["name"] for k, v in self.controller.spices.items()}
             self.controller.save_config(current_config)
 
@@ -560,7 +612,7 @@ class SeasoningRatiosView(tk.Frame):
         self.controller.show_frame("SeasoningsView")
 
 
-# --- Dispense Prep View (Logarithmic Acceleration) ---
+# --- Dispense Prep View ---
 class DispensePrepView(tk.Frame):
     def __init__(self, parent, controller):
         super().__init__(parent, bg=BG_COLOR)
@@ -828,16 +880,91 @@ class SettingsView(tk.Frame):
         tk.Button(grid, text="System Info (Pi Diagnostics)", font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_COLOR,
                   command=lambda: messagebox.showinfo("Diagnostics", f"Config File: {CONFIG_FILE}\nResolution: 800x480\nMotor Mode: Sequential")).grid(row=1, column=1, padx=10, pady=10, sticky="nsew")
 
+        tk.Button(grid, text="Load Cell Debug\n(Raw ADC)", font=FONT_BTN, bg=CARD_COLOR, fg=ACCENT_COLOR,
+                  command=lambda: controller.show_frame("LoadCellDebugView")).grid(row=2, column=0, columnspan=2, padx=10, pady=10, sticky="nsew")
+
         grid.grid_columnconfigure(0, weight=1)
         grid.grid_columnconfigure(1, weight=1)
         grid.grid_rowconfigure(0, weight=1)
         grid.grid_rowconfigure(1, weight=1)
+        grid.grid_rowconfigure(2, weight=1)
 
     def handle_tare(self):
         self.controller.tare_scales()
         messagebox.showinfo("Calibration", "Zero point calibrated. Active canisters reset to 100.0g.")
 
 
+# --- Load Cell Debug View ---
+class LoadCellDebugView(tk.Frame):
+    def __init__(self, parent, controller):
+        super().__init__(parent, bg=BG_COLOR)
+        self.controller = controller
+        self.update_job = None
+        
+        # 24-bit ADC max value for HX711 is 8,388,607
+        self.max_adc = 8388607 
+
+        side = tk.Frame(self, bg=CARD_COLOR, width=150)
+        side.pack(side="left", fill="y", padx=5, pady=5)
+        side.pack_propagate(False)
+        create_nav_btn(side, "Back", self.go_back).pack(fill="x", pady=6, padx=5)
+
+        self.body = tk.Frame(self, bg=BG_COLOR)
+        self.body.pack(side="right", fill="both", expand=True, padx=20, pady=15)
+
+        tk.Label(self.body, text="Load Cell 1 - Raw ADC Reading", font=FONT_HEADER, bg=BG_COLOR, fg=TEXT_COLOR).pack(pady=20)
+
+        self.val_lbl = tk.Label(self.body, text="0", font=("Helvetica", 40, "bold"), bg=BG_COLOR, fg=ACCENT_COLOR)
+        self.val_lbl.pack(pady=10)
+
+        self.canvas = tk.Canvas(self.body, bg="#262626", highlightthickness=0, width=500, height=60)
+        self.canvas.pack(pady=30)
+        
+    def on_show(self):
+        self.update_sensor()
+
+    def go_back(self):
+        if self.update_job:
+            self.after_cancel(self.update_job)
+            self.update_job = None
+        self.controller.show_frame("SettingsView")
+
+    def update_sensor(self):
+        # We take a short average of 2 readings to keep the UI responsive while filtering noise
+        raw_val = int(get_average(2))
+        
+        # Constrain value between 0 and max (in case of negative readings)
+        display_val = max(0, min(raw_val, self.max_adc))
+        
+        pct = display_val / self.max_adc
+
+        self.val_lbl.config(text=f"{display_val:,}")
+        
+        self.canvas.delete("all")
+        w = 500
+        h = 60
+        fill_w = w * pct
+        self.canvas.create_rectangle(0, 0, fill_w, h, fill=ACCENT_COLOR, outline="")
+
+        # Rerun every 200 ms to create a live gauge effect
+        self.update_job = self.after(200, self.update_sensor)
+
+
+def on_closing_app():
+    """Ensure GPIO resources are freed when the window is closed."""
+    if HW_CONNECTED:
+        try:
+            lgpio.gpio_free(h, DT_PIN)
+            lgpio.gpio_free(h, SCK_PIN)
+            lgpio.gpiochip_close(h)
+        except Exception as e:
+            print(f"Error during GPIO cleanup: {e}")
+            
+    app.destroy()
+
+
 if __name__ == "__main__":
     app = SpiceApp()
+    # Attach the close event to free up the GPIO pins
+    app.protocol("WM_DELETE_WINDOW", on_closing_app)
     app.mainloop()
