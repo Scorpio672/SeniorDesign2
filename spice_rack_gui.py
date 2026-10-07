@@ -4,6 +4,8 @@ import tkinter as tk
 from tkinter import messagebox
 import time
 import lgpio
+import threading
+from stepperMotor import rotate_motor
 
 CONFIG_FILE = "spice_config.json"
 
@@ -881,7 +883,10 @@ class SettingsView(tk.Frame):
                   command=lambda: messagebox.showinfo("Diagnostics", f"Config File: {CONFIG_FILE}\nResolution: 800x480\nMotor Mode: Sequential")).grid(row=1, column=1, padx=10, pady=10, sticky="nsew")
 
         tk.Button(grid, text="Load Cell Debug\n(Raw ADC)", font=FONT_BTN, bg=CARD_COLOR, fg=ACCENT_COLOR,
-                  command=lambda: controller.show_frame("LoadCellDebugView")).grid(row=2, column=0, columnspan=2, padx=10, pady=10, sticky="nsew")
+                  command=lambda: controller.show_frame("LoadCellDebugView")).grid(row=2, column=0, padx=10, pady=10, sticky="nsew")
+
+        tk.Button(grid, text="Test Stepper Motor\n(Spin 1 Rev)", font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_COLOR,
+                  command=self.test_stepper_motor).grid(row=2, column=1, padx=10, pady=10, sticky="nsew")
 
         grid.grid_columnconfigure(0, weight=1)
         grid.grid_columnconfigure(1, weight=1)
@@ -892,6 +897,11 @@ class SettingsView(tk.Frame):
     def handle_tare(self):
         self.controller.tare_scales()
         messagebox.showinfo("Calibration", "Zero point calibrated. Active canisters reset to 100.0g.")
+        
+    def test_stepper_motor(self):
+        """Runs the stepper motor for 4096 steps (1 revolution) in a background thread."""
+        messagebox.showinfo("Motor Test", "Spinning stepper motor for one revolution...")
+        threading.Thread(target=lambda: rotate_motor(4096, delay=0.001), daemon=True).start()
 
 
 # --- Load Cell Debug View ---
