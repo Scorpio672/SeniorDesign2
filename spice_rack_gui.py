@@ -129,15 +129,17 @@ class SpiceApp(tk.Tk):
         self.resizable(False, False)
 
         self.max_capacity = 100.0
+        
+        # Spices are keyed by name, tracking level and position
         self.spices = {}
         for i in range(1, 8):
-            self.spices[i] = {"name": f"Spice {i}", "current": self.max_capacity}
+            self.spices[f"Spice {i}"] = {"level": self.max_capacity, "position": i}
 
         self.seasonings = {
-            "Taco Seasoning": {1: 0.4, 2: 0.3, 3: 0.2, 4: 0.1},
-            "Italian Blend": {5: 0.6, 3: 0.4},
-            "Curry Base": {2: 0.5, 7: 0.5},
-            "Steak Rub": {4: 0.6, 3: 0.4}
+            "Taco Seasoning": {"Spice 1": 0.4, "Spice 2": 0.3, "Spice 3": 0.2, "Spice 4": 0.1},
+            "Italian Blend": {"Spice 5": 0.6, "Spice 3": 0.4},
+            "Curry Base": {"Spice 2": 0.5, "Spice 7": 0.5},
+            "Steak Rub": {"Spice 4": 0.6, "Spice 3": 0.4}
         }
 
         self.selected_item = None
@@ -173,36 +175,46 @@ class SpiceApp(tk.Tk):
             frame.on_show()
         frame.tkraise()
 
+    def get_spice_by_position(self, pos):
+        for name, data in self.spices.items():
+            if data["position"] == pos:
+                return name, data
+        return None, None
+
     def load_config(self):
         try:
             with open(CONFIG_FILE, "r") as f:
                 data = json.load(f)
+                new_spices = {}
                 for slot_str, name in data.items():
                     slot_id = int(slot_str)
-                    if slot_id in self.spices:
-                        self.spices[slot_id]["name"] = name
-                        self.spices[slot_id]["current"] = 0.0 if name.upper() == "EMPTY" else self.max_capacity
+                    level = 0.0 if name.upper() == "EMPTY" else self.max_capacity
+                    new_spices[name] = {"level": level, "position": slot_id}
+                self.spices = new_spices
         except Exception as e:
             messagebox.showerror("Config Error", f"Failed to load {CONFIG_FILE}: {e}")
 
-    def save_config(self, names_dict):
+    def save_config(self):
         try:
+            save_data = {}
+            for name, data in self.spices.items():
+                save_data[str(data["position"])] = name
             with open(CONFIG_FILE, "w") as f:
-                json.dump(names_dict, f, indent=4)
+                json.dump(save_data, f, indent=4)
         except Exception as e:
             messagebox.showerror("Save Error", f"Failed to save config: {e}")
 
     def get_low_spices(self):
         lows = []
-        for i, s in self.spices.items():
-            if s['name'].upper() != "EMPTY" and (s['current'] / self.max_capacity) < 0.2:
-                lows.append(f"{s['name']} (Slot {i})")
+        for name, s in self.spices.items():
+            if name.upper() != "EMPTY" and (s['level'] / self.max_capacity) < 0.2:
+                lows.append(f"{name} (Slot {s['position']})")
         return lows
 
     def tare_scales(self):
-        for s in self.spices.values():
-            if s["name"].upper() != "EMPTY":
-                s["current"] = self.max_capacity
+        for name, s in self.spices.items():
+            if name.upper() != "EMPTY":
+                s["level"] = self.max_capacity
 
 
 def create_nav_btn(parent, text, command, bg="#2A2A2A", fg="white", width=12, height=2):
@@ -258,19 +270,29 @@ class InitialSetupView(tk.Frame):
 
     def on_show(self):
         for i in range(1, 8):
-            current_name = self.controller.spices[i]["name"]
-            self.slot_vars[i].set(current_name)
+            current_name, _ = self.controller.get_spice_by_position(i)
+            if current_name:
+                self.slot_vars[i].set(current_name)
 
     def save_and_continue(self):
-        save_data = {}
+        new_spices = {}
         for i in range(1, 8):
             val = self.slot_vars[i].get().strip()
             name = val if val else "EMPTY"
-            save_data[str(i)] = name
-            self.controller.spices[i]["name"] = name
-            self.controller.spices[i]["current"] = 0.0 if name.upper() == "EMPTY" else self.controller.max_capacity
-
-        self.controller.save_config(save_data)
+            level = 0.0 if name.upper() == "EMPTY" else self.controller.max_capacity
+            
+            # Avoid duplicate keys if user types same name twice
+            if name in new_spices and name.upper() != "EMPTY":
+                name = f"{name} ({i})"
+                
+            # If multiple empty, uniquely key them
+            if name.upper() == "EMPTY":
+                name = f"EMPTY_{i}"
+                
+            new_spices[name] = {"level": level, "position": i}
+            
+        self.controller.spices = new_spices
+        self.controller.save_config()
         messagebox.showinfo("Config Saved", f"Config successfully written to {CONFIG_FILE}.")
         self.controller.show_frame("HomeView")
 
@@ -317,7 +339,7 @@ class HomeView(tk.Frame):
         else:
             self.alert_label.config(text="All active spice canisters adequately filled.", fg=SUCCESS_COLOR)
 
-        active_count = sum(1 for s in self.controller.spices.values() if s["name"].upper() != "EMPTY")
+        active_count = sum(1 for name in self.controller.spices.keys() if "EMPTY" not in name.upper())
         self.status_lbl.config(
             text=f"Loaded Canisters: {active_count} of 7 Active\nConfig: {CONFIG_FILE}\nDispenser: Sequential Ready\nStatus: OK"
         )
@@ -347,23 +369,26 @@ class IndividualSpicesView(tk.Frame):
         cards = tk.Frame(self.grid_frame, bg=BG_COLOR)
         cards.pack(fill="both", expand=True)
 
-        for slot_id, data in self.controller.spices.items():
-            r = 0 if slot_id <= 4 else 1
-            c = (slot_id - 1) % 4
-            is_empty = data['name'].upper() == "EMPTY"
-            display_text = f"Slot {slot_id}\n[EMPTY]" if is_empty else f"{data['name']}\n\n{data['current']:.1f}g left"
+        for name, data in self.controller.spices.items():
+            pos = data['position']
+            r = 0 if pos <= 4 else 1
+            c = (pos - 1) % 4
+            is_empty = "EMPTY" in name.upper()
+            
+            display_name = "EMPTY" if is_empty else name
+            display_text = f"Slot {pos}\n[{display_name}]" if is_empty else f"{name}\n\n{data['level']:.1f}g left"
             btn_bg = "#262626" if is_empty else CARD_COLOR
             btn_state = "disabled" if is_empty else "normal"
 
             btn = tk.Button(cards, text=display_text, font=FONT_BTN, bg=btn_bg, fg=TEXT_COLOR, relief="ridge", bd=2,
                             activebackground=ACCENT_COLOR, state=btn_state,
-                            command=lambda sid=slot_id: self.select_spice(sid))
+                            command=lambda n=name: self.select_spice(n))
             btn.grid(row=r, column=c, padx=6, pady=6, sticky="nsew")
             cards.grid_columnconfigure(c, weight=1)
             cards.grid_rowconfigure(r, weight=1)
 
-    def select_spice(self, slot_id):
-        self.controller.selected_item = slot_id
+    def select_spice(self, name):
+        self.controller.selected_item = name
         self.controller.selected_is_seasoning = False
         self.controller.show_frame("DispensePrepView")
 
@@ -390,18 +415,21 @@ class ReplaceSpiceSelectView(tk.Frame):
         cards = tk.Frame(self.content, bg=BG_COLOR)
         cards.pack(fill="both", expand=True)
 
-        for slot_id, data in self.controller.spices.items():
-            r = 0 if slot_id <= 4 else 1
-            c = (slot_id - 1) % 4
-            btn = tk.Button(cards, text=f"Slot {slot_id}\n\n{data['name']}",
+        for name, data in self.controller.spices.items():
+            pos = data['position']
+            r = 0 if pos <= 4 else 1
+            c = (pos - 1) % 4
+            display_name = "EMPTY" if "EMPTY" in name.upper() else name
+            
+            btn = tk.Button(cards, text=f"Slot {pos}\n\n{display_name}",
                             font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_COLOR, relief="ridge",
-                            command=lambda s=slot_id: self.target_selected(s))
+                            command=lambda p=pos: self.target_selected(p))
             btn.grid(row=r, column=c, padx=6, pady=6, sticky="nsew")
             cards.grid_columnconfigure(c, weight=1)
             cards.grid_rowconfigure(r, weight=1)
 
-    def target_selected(self, slot_id):
-        self.controller.target_slot_to_replace = slot_id
+    def target_selected(self, pos):
+        self.controller.target_slot_to_replace = pos
         self.controller.show_frame("ReplaceSpiceInputView")
 
 
@@ -436,23 +464,31 @@ class ReplaceSpiceInputView(tk.Frame):
         create_nav_btn(center, "Save & Update Config", self.save_spice, bg=ACCENT_COLOR, fg="white", width=20).pack(pady=15)
 
     def on_show(self):
-        slot = self.controller.target_slot_to_replace
-        current = self.controller.spices[slot]['name']
-        self.title_lbl.config(text=f"Replace Slot {slot} (Current: {current})")
+        pos = self.controller.target_slot_to_replace
+        current_name, _ = self.controller.get_spice_by_position(pos)
+        display_name = "EMPTY" if "EMPTY" in current_name.upper() else current_name
+        self.title_lbl.config(text=f"Replace Slot {pos} (Current: {display_name})")
         self.new_name_var.set("")
 
     def save_spice(self):
-        name = self.new_name_var.get().strip()
-        if name:
-            slot = self.controller.target_slot_to_replace
-            is_empty = name.upper() == "EMPTY"
-            self.controller.spices[slot] = {
-                "name": name,
-                "current": 0.0 if is_empty else self.controller.max_capacity
+        new_name = self.new_name_var.get().strip()
+        if new_name:
+            pos = self.controller.target_slot_to_replace
+            old_name, _ = self.controller.get_spice_by_position(pos)
+            
+            is_empty = new_name.upper() == "EMPTY"
+            if is_empty:
+                new_name = f"EMPTY_{pos}"
+            
+            # Remove old spice entry
+            if old_name in self.controller.spices:
+                del self.controller.spices[old_name]
+                
+            self.controller.spices[new_name] = {
+                "level": 0.0 if is_empty else self.controller.max_capacity,
+                "position": pos
             }
-            current_config = {str(k): v["name"] for k, v in self.controller.spices.items()}
-            self.controller.save_config(current_config)
-
+            self.controller.save_config()
             self.controller.show_frame("IndividualSpicesView")
         else:
             messagebox.showwarning("Empty Name", "Please enter a spice name or click EMPTY.")
@@ -503,7 +539,7 @@ class SeasoningSelectSpicesView(tk.Frame):
     def __init__(self, parent, controller):
         super().__init__(parent, bg=BG_COLOR)
         self.controller = controller
-        self.selected_slots = set()
+        self.selected_spices = set()
 
         side = tk.Frame(self, bg=CARD_COLOR, width=150)
         side.pack(side="left", fill="y", padx=5, pady=5)
@@ -515,7 +551,7 @@ class SeasoningSelectSpicesView(tk.Frame):
         self.body.pack(side="right", fill="both", expand=True, padx=10, pady=10)
 
     def on_show(self):
-        self.selected_slots.clear()
+        self.selected_spices.clear()
         for w in self.body.winfo_children():
             w.destroy()
 
@@ -524,35 +560,36 @@ class SeasoningSelectSpicesView(tk.Frame):
         cards.pack(fill="both", expand=True)
 
         self.btn_refs = {}
-        for slot_id, data in self.controller.spices.items():
-            r = 0 if slot_id <= 4 else 1
-            c = (slot_id - 1) % 4
-            is_empty = data['name'].upper() == "EMPTY"
+        for name, data in self.controller.spices.items():
+            pos = data['position']
+            r = 0 if pos <= 4 else 1
+            c = (pos - 1) % 4
+            is_empty = "EMPTY" in name.upper()
 
-            btn = tk.Button(cards, text=data['name'], font=FONT_BTN,
+            btn = tk.Button(cards, text=name, font=FONT_BTN,
                             bg="#262626" if is_empty else CARD_COLOR,
                             fg="#777" if is_empty else TEXT_COLOR,
                             state="disabled" if is_empty else "normal",
                             relief="groove",
-                            command=lambda s=slot_id: self.toggle_selection(s))
+                            command=lambda n=name: self.toggle_selection(n))
             btn.grid(row=r, column=c, padx=6, pady=6, sticky="nsew")
-            self.btn_refs[slot_id] = btn
+            self.btn_refs[name] = btn
             cards.grid_columnconfigure(c, weight=1)
             cards.grid_rowconfigure(r, weight=1)
 
-    def toggle_selection(self, slot_id):
-        if slot_id in self.selected_slots:
-            self.selected_slots.remove(slot_id)
-            self.btn_refs[slot_id].config(bg=CARD_COLOR)
+    def toggle_selection(self, name):
+        if name in self.selected_spices:
+            self.selected_spices.remove(name)
+            self.btn_refs[name].config(bg=CARD_COLOR)
         else:
-            self.selected_slots.add(slot_id)
-            self.btn_refs[slot_id].config(bg=ACCENT_COLOR)
+            self.selected_spices.add(name)
+            self.btn_refs[name].config(bg=ACCENT_COLOR)
 
     def proceed(self):
-        if len(self.selected_slots) < 2:
+        if len(self.selected_spices) < 2:
             messagebox.showinfo("Select More", "A seasoning blend requires at least 2 active spices.")
             return
-        self.controller.temp_seasoning_slots = list(self.selected_slots)
+        self.controller.temp_seasoning_spices = list(self.selected_spices)
         self.controller.show_frame("SeasoningRatiosView")
 
 
@@ -588,29 +625,28 @@ class SeasoningRatiosView(tk.Frame):
         scroll_container = tk.Frame(self.body, bg=BG_COLOR)
         scroll_container.pack(fill="both", expand=True, pady=5)
 
-        for slot_id in getattr(self.controller, 'temp_seasoning_slots', []):
+        for name in getattr(self.controller, 'temp_seasoning_spices', []):
             row = tk.Frame(scroll_container, bg=CARD_COLOR, pady=4, padx=8)
             row.pack(fill="x", pady=3)
 
-            name = self.controller.spices[slot_id]['name']
             tk.Label(row, text=name, font=FONT_BODY, bg=CARD_COLOR, fg=TEXT_COLOR, width=15, anchor="w").pack(side="left")
 
             scale = tk.Scale(row, from_=1, to=10, orient="horizontal", bg=CARD_COLOR, fg="white",
                              troughcolor="#333", highlightthickness=0)
             scale.set(5)
             scale.pack(side="left", fill="x", expand=True, padx=10)
-            self.sliders[slot_id] = scale
+            self.sliders[name] = scale
 
     def save_blend(self):
-        name = self.name_var.get().strip()
-        if not name:
+        blend_name = self.name_var.get().strip()
+        if not blend_name:
             messagebox.showwarning("Name Missing", "Please provide a name for the blend.")
             return
 
         total_parts = sum(s.get() for s in self.sliders.values())
-        ratios = {slot: (slider.get() / total_parts) for slot, slider in self.sliders.items()}
+        ratios = {spice_name: (slider.get() / total_parts) for spice_name, slider in self.sliders.items()}
 
-        self.controller.seasonings[name] = ratios
+        self.controller.seasonings[blend_name] = ratios
         self.controller.show_frame("SeasoningsView")
 
 
@@ -658,8 +694,7 @@ class DispensePrepView(tk.Frame):
 
     def on_show(self):
         item = self.controller.selected_item
-        name_str = item if self.controller.selected_is_seasoning else self.controller.spices[item]['name']
-        self.title_lbl.config(text=f"Dispensing: {name_str}")
+        self.title_lbl.config(text=f"Dispensing: {item}")
         self.grams = 5.0
         self.update_label()
         self.error_lbl.config(text="")
@@ -689,16 +724,16 @@ class DispensePrepView(tk.Frame):
             requirements[self.controller.selected_item] = self.grams
         else:
             blend = self.controller.seasonings[self.controller.selected_item]
-            for slot, ratio in blend.items():
-                requirements[slot] = self.grams * ratio
+            for spice_name, ratio in blend.items():
+                requirements[spice_name] = self.grams * ratio
 
-        for slot, needed in requirements.items():
-            if self.controller.spices[slot]["name"].upper() == "EMPTY":
-                self.error_lbl.config(text=f"Slot {slot} is marked EMPTY! Cannot dispense.")
+        for spice_name, needed in requirements.items():
+            if spice_name not in self.controller.spices or "EMPTY" in spice_name.upper():
+                self.error_lbl.config(text=f"{spice_name} is marked EMPTY or missing! Cannot dispense.")
                 return
-            if self.controller.spices[slot]["current"] < needed:
+            if self.controller.spices[spice_name]["level"] < needed:
                 self.error_lbl.config(
-                    text=f"INSUFFICIENT SPICE: {self.controller.spices[slot]['name']}\nNeeds {needed:.1f}g, only {self.controller.spices[slot]['current']:.1f}g left!"
+                    text=f"INSUFFICIENT SPICE: {spice_name}\nNeeds {needed:.1f}g, only {self.controller.spices[spice_name]['level']:.1f}g left!"
                 )
                 return
 
@@ -713,8 +748,8 @@ class DispensingProgressView(tk.Frame):
         self.controller = controller
         self.bars = {}
         self.sequential_queue = []
-        self.current_slot = None
-        self.slot_progress = 0.0
+        self.current_spice = None
+        self.spice_progress = 0.0
 
         self.status_title = tk.Label(self, text="Dispensing in Progress...", font=FONT_HEADER, bg=BG_COLOR, fg=ACCENT_COLOR)
         self.status_title.pack(pady=6)
@@ -722,7 +757,7 @@ class DispensingProgressView(tk.Frame):
         self.bar_container = tk.Frame(self, bg=BG_COLOR)
         self.bar_container.pack(fill="both", expand=True, padx=10, pady=5)
 
-        for slot_id in range(1, 8):
+        for pos in range(1, 8):
             col = tk.Frame(self.bar_container, bg=CARD_COLOR, padx=3, pady=5)
             col.pack(side="left", fill="both", expand=True, padx=3)
 
@@ -732,7 +767,7 @@ class DispensingProgressView(tk.Frame):
             name_lbl = tk.Label(col, text="", font=("Helvetica", 9, "bold"), bg=CARD_COLOR, fg=TEXT_COLOR, wraplength=70)
             name_lbl.pack(side="bottom")
 
-            self.bars[slot_id] = {"canvas": canvas, "label": name_lbl}
+            self.bars[pos] = {"canvas": canvas, "label": name_lbl}
 
         self.cancel_btn = tk.Button(self, text="CANCEL DISPENSING", font=FONT_BTN, bg=ALERT_COLOR, fg="white",
                                     relief="flat", command=self.cancel_dispense, height=2)
@@ -741,9 +776,10 @@ class DispensingProgressView(tk.Frame):
     def on_show(self):
         self.cancel_btn.config(state="normal", text="CANCEL DISPENSING")
 
-        for slot_id, widgets in self.bars.items():
-            name = self.controller.spices[slot_id]['name']
-            widgets["label"].config(text=name)
+        for pos, widgets in self.bars.items():
+            name, _ = self.controller.get_spice_by_position(pos)
+            display_name = name if name and "EMPTY" not in name.upper() else "EMPTY"
+            widgets["label"].config(text=display_name)
             self.draw_progress(widgets["canvas"], 0.0, active=False)
 
         self.sequential_queue = list(self.controller.active_dispense_targets.keys())
@@ -763,33 +799,33 @@ class DispensingProgressView(tk.Frame):
             self.complete_dispense()
             return
 
-        self.current_slot = self.sequential_queue.pop(0)
-        self.slot_progress = 0.0
-        current_name = self.controller.spices[self.current_slot]['name']
-        amount = self.controller.active_dispense_targets[self.current_slot]
-        self.status_title.config(text=f"Dispensing {current_name} ({amount:.1f}g)...")
+        self.current_spice = self.sequential_queue.pop(0)
+        self.spice_progress = 0.0
+        amount = self.controller.active_dispense_targets[self.current_spice]
+        self.status_title.config(text=f"Dispensing {self.current_spice} ({amount:.1f}g)...")
         self.step_current_spice()
 
     def step_current_spice(self):
-        if self.slot_progress >= 100.0:
-            self.draw_progress(self.bars[self.current_slot]["canvas"], 100.0, active=True)
-            needed = self.controller.active_dispense_targets[self.current_slot]
-            self.controller.spices[self.current_slot]["current"] = max(0.0, self.controller.spices[self.current_slot]["current"] - needed)
+        pos = self.controller.spices[self.current_spice]['position']
+        if self.spice_progress >= 100.0:
+            self.draw_progress(self.bars[pos]["canvas"], 100.0, active=True)
+            needed = self.controller.active_dispense_targets[self.current_spice]
+            self.controller.spices[self.current_spice]["level"] = max(0.0, self.controller.spices[self.current_spice]["level"] - needed)
             self.dispense_timer = self.after(300, self.start_next_spice)
             return
 
-        self.slot_progress += 4.0
-        self.draw_progress(self.bars[self.current_slot]["canvas"], self.slot_progress, active=True)
+        self.spice_progress += 4.0
+        self.draw_progress(self.bars[pos]["canvas"], self.spice_progress, active=True)
         self.dispense_timer = self.after(60, self.step_current_spice)
 
     def cancel_dispense(self):
         if hasattr(self, 'dispense_timer'):
             self.after_cancel(self.dispense_timer)
 
-        if self.current_slot and self.slot_progress < 100.0:
-            partial_fraction = self.slot_progress / 100.0
-            needed = self.controller.active_dispense_targets[self.current_slot]
-            self.controller.spices[self.current_slot]["current"] -= (needed * partial_fraction)
+        if self.current_spice and self.spice_progress < 100.0:
+            partial_fraction = self.spice_progress / 100.0
+            needed = self.controller.active_dispense_targets[self.current_spice]
+            self.controller.spices[self.current_spice]["level"] -= (needed * partial_fraction)
 
         messagebox.showinfo("Cancelled", "Dispensing interrupted. Sequential sequence halted.")
         self.controller.show_frame("HomeView")
@@ -826,9 +862,12 @@ class CapacityView(tk.Frame):
         rack = tk.Frame(self.container, bg=BG_COLOR)
         rack.pack(fill="both", expand=True, pady=10)
 
-        for slot_id, s in self.controller.spices.items():
-            is_empty = s["name"].upper() == "EMPTY"
-            pct = 0.0 if is_empty else (s["current"] / self.controller.max_capacity) * 100.0
+        # Sort for display by position
+        sorted_spices = sorted(self.controller.spices.items(), key=lambda item: item[1]['position'])
+
+        for name, data in sorted_spices:
+            is_empty = "EMPTY" in name.upper()
+            pct = 0.0 if is_empty else (data["level"] / self.controller.max_capacity) * 100.0
 
             col = tk.Frame(rack, bg=CARD_COLOR, padx=4, pady=6)
             col.pack(side="left", fill="both", expand=True, padx=3)
@@ -841,9 +880,10 @@ class CapacityView(tk.Frame):
             fill_h = h * (pct / 100.0)
             canvas.create_rectangle(0, h - fill_h, 80, h, fill=bar_color, outline="")
 
-            info_text = "EMPTY\n(0g)" if is_empty else f"{pct:.0f}%\n({s['current']:.0f}g)"
+            info_text = "EMPTY\n(0g)" if is_empty else f"{pct:.0f}%\n({data['level']:.0f}g)"
+            display_name = "EMPTY" if is_empty else name
             tk.Label(col, text=info_text, font=("Helvetica", 9), bg=CARD_COLOR, fg=TEXT_MUTED).pack()
-            tk.Label(col, text=s["name"], font=("Helvetica", 9, "bold"), bg=CARD_COLOR, fg=TEXT_COLOR, wraplength=70).pack(side="bottom")
+            tk.Label(col, text=display_name, font=("Helvetica", 9, "bold"), bg=CARD_COLOR, fg=TEXT_COLOR, wraplength=70).pack(side="bottom")
 
     def on_tare(self):
         self.controller.tare_scales()
