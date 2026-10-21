@@ -2,10 +2,10 @@ from gpiozero import OutputDevice
 import time
 
 # Define the GPIO pins connected to the ULN2803
-IN1 = OutputDevice(6)
-IN2 = OutputDevice(13)
-IN3 = OutputDevice(19)
-IN4 = OutputDevice(26)
+IN1 = OutputDevice(13) #Physical 33
+IN2 = OutputDevice(16) #Physical 36
+IN3 = OutputDevice(19) #Physical 35
+IN4 = OutputDevice(20) #Physical 38
 
 # Group the pins into a list for easy iteration
 motor_pins = [IN1, IN2, IN3, IN4]

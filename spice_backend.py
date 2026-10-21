@@ -11,8 +11,17 @@ except ImportError:
 CONFIG_FILE = "spice_config.json"
 
 # --- Hardware Setup (Raspberry Pi 5 RP1 Chip) ---
-DT_PIN = 2   # GPIO 2 (Physical Pin 3)
+DT_PIN =  20 #GPIO 20 (Physical 38)
 SCK_PIN = 3  # GPIO 3 (Physical Pin 5)
+
+TOKEN =   18 #GPIO 18 (Physical 12)
+PULSE =   23 #GPIO 23 (Physical 16)
+CNT_RST = 24 #GPIO 24 (Physical 18)
+#Stepper Motors in stepperMotor.py
+MUX_B0 =  25 #GPIO 25 (Physical 22)
+MUX_B1 =  1  #GPIO 12 (Physical 32)
+MUX_B2 =  6  #GPIO 6  (Physical 31)
+RUMBLE =  21 #GPIO 21 (Physical 40)
 
 HW_CONNECTED = False
 h = None
