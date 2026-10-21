@@ -11,7 +11,7 @@ except ImportError:
 CONFIG_FILE = "spice_config.json"
 
 # --- Hardware Setup (Raspberry Pi 5 RP1 Chip) ---
-DT_PIN =  20 #GPIO 20 (Physical 38)
+DT_PIN =  26 #GPIO 26 (Physical 37)
 SCK_PIN = 3  # GPIO 3 (Physical Pin 5)
 
 TOKEN =   18 #GPIO 18 (Physical 12)
