@@ -1,0 +1,173 @@
+{
+    "spices": [
+        {
+            "name": "Chili Powder",
+            "level": 1,
+            "location": 1,
+            "weight": 96.44
+        },
+        {
+            "name": "Cumin",
+            "level": 1,
+            "location": 2,
+            "weight": 98.5
+        },
+        {
+            "name": "Garlic Powder",
+            "level": 1,
+            "location": 3,
+            "weight": 99.0
+        },
+        {
+            "name": "Oregano",
+            "level": 1,
+            "location": 4,
+            "weight": 99.5
+        },
+        {
+            "name": "Basil",
+            "level": 1,
+            "location": 5,
+            "weight": 98.44
+        },
+        {
+            "name": "Black Pepper",
+            "level": 1,
+            "location": 6,
+            "weight": 100.0
+        },
+        {
+            "name": "Turmeric",
+            "level": 1,
+            "location": 7,
+            "weight": 100.0
+        },
+        {
+            "name": "EMPTY",
+            "level": 1,
+            "location": 8,
+            "weight": 0.0
+        },
+        {
+            "name": "EMPTY",
+            "level": 2,
+            "location": 1,
+            "weight": 0.0
+        },
+        {
+            "name": "EMPTY",
+            "level": 2,
+            "location": 2,
+            "weight": 0.0
+        },
+        {
+            "name": "EMPTY",
+            "level": 2,
+            "location": 3,
+            "weight": 0.0
+        },
+        {
+            "name": "EMPTY",
+            "level": 2,
+            "location": 4,
+            "weight": 0.0
+        },
+        {
+            "name": "Salt",
+            "level": 2,
+            "location": 5,
+            "weight": 98.12
+        },
+        {
+            "name": "EMPTY",
+            "level": 2,
+            "location": 6,
+            "weight": 0.0
+        },
+        {
+            "name": "EMPTY",
+            "level": 2,
+            "location": 7,
+            "weight": 0.0
+        },
+        {
+            "name": "EMPTY",
+            "level": 2,
+            "location": 8,
+            "weight": 0.0
+        },
+        {
+            "name": "EMPTY",
+            "level": 3,
+            "location": 1,
+            "weight": 0.0
+        },
+        {
+            "name": "EMPTY",
+            "level": 3,
+            "location": 2,
+            "weight": 0.0
+        },
+        {
+            "name": "EMPTY",
+            "level": 3,
+            "location": 3,
+            "weight": 0.0
+        },
+        {
+            "name": "EMPTY",
+            "level": 3,
+            "location": 4,
+            "weight": 0.0
+        },
+        {
+            "name": "EMPTY",
+            "level": 3,
+            "location": 5,
+            "weight": 0.0
+        },
+        {
+            "name": "EMPTY",
+            "level": 3,
+            "location": 6,
+            "weight": 0.0
+        },
+        {
+            "name": "EMPTY",
+            "level": 3,
+            "location": 7,
+            "weight": 0.0
+        },
+        {
+            "name": "EMPTY",
+            "level": 3,
+            "location": 8,
+            "weight": 0.0
+        }
+    ],
+    "seasonings": {
+        "Taco Seasoning": {
+            "Chili Powder": 0.4,
+            "Cumin": 0.3,
+            "Garlic Powder": 0.2,
+            "Oregano": 0.1
+        },
+        "Italian Blend": {
+            "Basil": 0.6,
+            "Oregano": 0.4
+        },
+        "Curry Base": {
+            "Cumin": 0.5,
+            "Turmeric": 0.5
+        },
+        "Steak Rub": {
+            "Black Pepper": 0.6,
+            "Garlic Powder": 0.4
+        },
+        "Test Spice Mixture": {
+            "Basil": 0.3125,
+            "Chili Powder": 0.3125,
+            "Salt": 0.375
+        }
+    }
+}

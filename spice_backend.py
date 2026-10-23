@@ -11,20 +11,28 @@ except ImportError:
 CONFIG_FILE = "spice_config.json"
 
 # --- Hardware Setup (Raspberry Pi 5 RP1 Chip) ---
-DT_PIN =  26 #GPIO 26 (Physical 37)
-SCK_PIN = 3  # GPIO 3 (Physical Pin 5)
+MUX_DT_PIN = 26   # GPIO 26 (Physical 37) - Canister MUX HX711 Data
+BASE_DT_PIN = 14  # GPIO 14 (Physical 8)  - Main Cup HX711 Data
+SCK_PIN = 3       # GPIO 3  (Physical 5)  - Shared HX711 Clock
 
-TOKEN =   18 #GPIO 18 (Physical 12)
-PULSE =   23 #GPIO 23 (Physical 16)
-CNT_RST = 24 #GPIO 24 (Physical 18)
-#Stepper Motors in stepperMotor.py
-MUX_B0 =  25 #GPIO 25 (Physical 22)
-MUX_B1 =  1  #GPIO 12 (Physical 32)
-MUX_B2 =  6  #GPIO 6  (Physical 31)
-RUMBLE =  21 #GPIO 21 (Physical 40)
+# Level Shift Register / Flip-Flop Pins
+TOKEN = 18        # GPIO 18 (Physical 12)
+PULSE = 23        # GPIO 23 (Physical 16)
+CNT_RST = 24      # GPIO 24 (Physical 18)
+
+# 1-of-8 MUX Selector Pins & Agitator/Rumble
+MUX_B0 = 25       # GPIO 25 (Physical 22) - LSB
+MUX_B1 = 1        # GPIO 1  (Physical 28 / ID_SC)
+MUX_B2 = 6        # GPIO 6  (Physical 31) - MSB
+RUMBLE = 21       # GPIO 21 (Physical 40)
+
+INPUT_PINS = [MUX_DT_PIN, BASE_DT_PIN]
+OUTPUT_PINS = [SCK_PIN, TOKEN, PULSE, CNT_RST, MUX_B0, MUX_B1, MUX_B2, RUMBLE]
 
 HW_CONNECTED = False
+RUMBLE_STATE = False
 h = None
+
 
 def init_hardware():
     global HW_CONNECTED, h
@@ -32,27 +40,118 @@ def init_hardware():
         if not LGPIO_AVAILABLE:
             raise ImportError("lgpio module not found")
         h = lgpio.gpiochip_open(4)
-        lgpio.gpio_claim_input(h, DT_PIN)
-        lgpio.gpio_claim_output(h, SCK_PIN)
-        lgpio.gpio_write(h, SCK_PIN, 0)
+        for pin in INPUT_PINS:
+            lgpio.gpio_claim_input(h, pin)
+        for pin in OUTPUT_PINS:
+            lgpio.gpio_claim_output(h, pin)
+            lgpio.gpio_write(h, pin, 0)
         HW_CONNECTED = True
     except Exception as e:
-        print(f"Warning: Hardware init failed ({e}). Run on Pi 5 with lgpio installed.")
+        print(f"Warning: Hardware init failed ({e}). Running in simulation mode.")
         HW_CONNECTED = False
 
-def read_hx711():
-    """Reads 24 bits of data from the HX711."""
+
+def reset_level_shift_register():
+    """Clears all level flip-flops using CNT_RST."""
+    if not HW_CONNECTED:
+        return
+    lgpio.gpio_write(h, TOKEN, 0)
+    lgpio.gpio_write(h, PULSE, 0)
+    lgpio.gpio_write(h, CNT_RST, 1)
+    time.sleep(0.001)
+    lgpio.gpio_write(h, CNT_RST, 0)
+    time.sleep(0.001)
+
+
+def select_hardware_slot(level, location):
+    """
+    Activates the specified level (1..3) via the token shift-register flip-flops
+    and selects the canister location (1..8) via the 3-bit MUX selector pins.
+    """
+    mux_val = max(0, min(7, location - 1))
+    b0 = (mux_val >> 0) & 1
+    b1 = (mux_val >> 1) & 1
+    b2 = (mux_val >> 2) & 1
+
+    if not HW_CONNECTED:
+        print(f"[HW SIM] Selected Level {level}, Location {location} (MUX={b2}{b1}{b0})")
+        return
+
+    # 1. Clear flip-flops so no level is enabled while switching
+    reset_level_shift_register()
+
+    # 2. Set MUX selector lines for location (0-7)
+    lgpio.gpio_write(h, MUX_B0, b0)
+    lgpio.gpio_write(h, MUX_B1, b1)
+    lgpio.gpio_write(h, MUX_B2, b2)
+
+    # 3. Pass TOKEN into Level 1 on the first rising edge of PULSE
+    lgpio.gpio_write(h, TOKEN, 1)
+    time.sleep(0.001)
+    lgpio.gpio_write(h, PULSE, 1)
+    time.sleep(0.001)
+    lgpio.gpio_write(h, PULSE, 0)
+    time.sleep(0.001)
+
+    # Pull TOKEN low so subsequent pulses shift the single high bit upward
+    lgpio.gpio_write(h, TOKEN, 0)
+    time.sleep(0.001)
+
+    # 4. Shift token up to target level (Level 2 = 1 extra pulse, Level 3 = 2 extra pulses)
+    for _ in range(level - 1):
+        lgpio.gpio_write(h, PULSE, 1)
+        time.sleep(0.001)
+        lgpio.gpio_write(h, PULSE, 0)
+        time.sleep(0.001)
+
+
+def set_rumble(active=False):
+    """Controls the rumble/agitator motor on GPIO 21."""
+    global RUMBLE_STATE
+    RUMBLE_STATE = bool(active)
+    if not HW_CONNECTED:
+        print(f"[HW SIM] Rumble Motor {'ON' if RUMBLE_STATE else 'OFF'}")
+        return
+    lgpio.gpio_write(h, RUMBLE, 1 if RUMBLE_STATE else 0)
+
+
+def toggle_rumble():
+    """Toggles the rumble motor state and returns the new state (True=ON, False=OFF)."""
+    set_rumble(not RUMBLE_STATE)
+    return RUMBLE_STATE
+
+
+def deactivate_hardware_slots():
+    """Clears the active level token and stops the rumble motor."""
+    set_rumble(False)
+    if not HW_CONNECTED:
+        print("[HW SIM] Deactivated all levels and MUX outputs.")
+        return
+    reset_level_shift_register()
+    lgpio.gpio_write(h, MUX_B0, 0)
+    lgpio.gpio_write(h, MUX_B1, 0)
+    lgpio.gpio_write(h, MUX_B2, 0)
+
+
+def read_hx711(dt_pin=BASE_DT_PIN):
+    """
+    Reads 24 bits of data from the specified HX711 data pin (MUX_DT_PIN or BASE_DT_PIN)
+    using the shared SCK_PIN.
+    """
     if not HW_CONNECTED:
         return 0
-        
-    while lgpio.gpio_read(h, DT_PIN) == 1:
+
+    timeout = time.time() + 0.25
+    while lgpio.gpio_read(h, dt_pin) == 1:
+        if time.time() > timeout:
+            return 0
         time.sleep(0.001)
 
     count = 0
     for _ in range(24):
         lgpio.gpio_write(h, SCK_PIN, 1)
         count = count << 1
-        if lgpio.gpio_read(h, DT_PIN) == 1:
+        if lgpio.gpio_read(h, dt_pin) == 1:
             count += 1
         lgpio.gpio_write(h, SCK_PIN, 0)
 
@@ -66,30 +165,52 @@ def read_hx711():
 
     return count
 
-def get_average(readings=3):
-    """Takes multiple readings, filters out massive jumps, and averages them."""
+
+def get_average(readings=3, dt_pin=BASE_DT_PIN):
+    """Takes multiple readings from the selected dt_pin, filters jumps, and averages them."""
     if not HW_CONNECTED:
         return 0
-        
+
     valid_readings = []
-    
-    while len(valid_readings) < readings:
-        val = read_hx711()
-        if val != 8388607 and val != -8388608 and val != 0:
+    attempts = 0
+    while len(valid_readings) < readings and attempts < readings * 5:
+        attempts += 1
+        val = read_hx711(dt_pin=dt_pin)
+        if val not in (8388607, -8388608, 0):
             valid_readings.append(val)
         time.sleep(0.01)
-        
+
+    if not valid_readings:
+        return 0
     return sum(valid_readings) / len(valid_readings)
+
+
+def read_base_cup(readings=3):
+    """Reads the Main Cup load cell (BASE_DT_PIN)."""
+    return get_average(readings=readings, dt_pin=BASE_DT_PIN)
+
+
+def read_canister(level, location, readings=3, settle_delay=0.05):
+    """Routes the flip-flop & MUX to (level, location) and reads MUX_DT_PIN."""
+    select_hardware_slot(level, location)
+    if settle_delay > 0:
+        time.sleep(settle_delay)
+    return get_average(readings=readings, dt_pin=MUX_DT_PIN)
+
 
 def cleanup_gpio():
     """Ensure GPIO resources are freed when the window is closed."""
     if HW_CONNECTED and h is not None:
         try:
-            lgpio.gpio_free(h, DT_PIN)
-            lgpio.gpio_free(h, SCK_PIN)
+            deactivate_hardware_slots()
+            for pin in INPUT_PINS:
+                lgpio.gpio_free(h, pin)
+            for pin in OUTPUT_PINS:
+                lgpio.gpio_free(h, pin)
             lgpio.gpiochip_close(h)
         except Exception as e:
             print(f"Error during GPIO cleanup: {e}")
+
 
 def run_motor_test():
     """Runs the stepper motor for 4096 steps (1 revolution) in a background thread."""
