@@ -1,6 +1,14 @@
 import time
 import threading
-from stepperMotor import rotate_motor
+import stepperMotor
+from stepperMotor import (
+    rotate_motor,
+    start_continuous,
+    stop_motor,
+    clear_stop,
+    init_motor_gpio,
+    close_motor_gpio
+)
 
 try:
     import lgpio
@@ -32,6 +40,7 @@ OUTPUT_PINS = [SCK_PIN, TOKEN, PULSE, CNT_RST, MUX_B0, MUX_B1, MUX_B2, RUMBLE]
 HW_CONNECTED = False
 RUMBLE_STATE = False
 h = None
+_gpio_lock = threading.Lock()
 
 
 def init_hardware():
@@ -43,8 +52,11 @@ def init_hardware():
         for pin in INPUT_PINS:
             lgpio.gpio_claim_input(h, pin)
         for pin in OUTPUT_PINS:
-            lgpio.gpio_claim_output(h, pin)
-            lgpio.gpio_write(h, pin, 0)
+            lgpio.gpio_claim_output(h, pin, 0)
+
+        # Share the open gpiochip4 handle with stepperMotor so both modules
+        # use lgpio cleanly without gpiozero pin-driver conflicts
+        init_motor_gpio(shared_handle=h)
         HW_CONNECTED = True
     except Exception as e:
         print(f"Warning: Hardware init failed ({e}). Running in simulation mode.")
@@ -55,12 +67,13 @@ def reset_level_shift_register():
     """Clears all level flip-flops using CNT_RST."""
     if not HW_CONNECTED:
         return
-    lgpio.gpio_write(h, TOKEN, 0)
-    lgpio.gpio_write(h, PULSE, 0)
-    lgpio.gpio_write(h, CNT_RST, 1)
-    time.sleep(0.001)
-    lgpio.gpio_write(h, CNT_RST, 0)
-    time.sleep(0.001)
+    with _gpio_lock:
+        lgpio.gpio_write(h, TOKEN, 0)
+        lgpio.gpio_write(h, PULSE, 0)
+        lgpio.gpio_write(h, CNT_RST, 1)
+        time.sleep(0.001)
+        lgpio.gpio_write(h, CNT_RST, 0)
+        time.sleep(0.001)
 
 
 def select_hardware_slot(level, location):
@@ -74,35 +87,35 @@ def select_hardware_slot(level, location):
     b2 = (mux_val >> 2) & 1
 
     if not HW_CONNECTED:
-        print(f"[HW SIM] Selected Level {level}, Location {location} (MUX={b2}{b1}{b0})")
         return
 
     # 1. Clear flip-flops so no level is enabled while switching
     reset_level_shift_register()
 
-    # 2. Set MUX selector lines for location (0-7)
-    lgpio.gpio_write(h, MUX_B0, b0)
-    lgpio.gpio_write(h, MUX_B1, b1)
-    lgpio.gpio_write(h, MUX_B2, b2)
+    with _gpio_lock:
+        # 2. Set MUX selector lines for location (0-7)
+        lgpio.gpio_write(h, MUX_B0, b0)
+        lgpio.gpio_write(h, MUX_B1, b1)
+        lgpio.gpio_write(h, MUX_B2, b2)
 
-    # 3. Pass TOKEN into Level 1 on the first rising edge of PULSE
-    lgpio.gpio_write(h, TOKEN, 1)
-    time.sleep(0.001)
-    lgpio.gpio_write(h, PULSE, 1)
-    time.sleep(0.001)
-    lgpio.gpio_write(h, PULSE, 0)
-    time.sleep(0.001)
-
-    # Pull TOKEN low so subsequent pulses shift the single high bit upward
-    lgpio.gpio_write(h, TOKEN, 0)
-    time.sleep(0.001)
-
-    # 4. Shift token up to target level (Level 2 = 1 extra pulse, Level 3 = 2 extra pulses)
-    for _ in range(level - 1):
+        # 3. Pass TOKEN into Level 1 on the first rising edge of PULSE
+        lgpio.gpio_write(h, TOKEN, 1)
+        time.sleep(0.001)
         lgpio.gpio_write(h, PULSE, 1)
         time.sleep(0.001)
         lgpio.gpio_write(h, PULSE, 0)
         time.sleep(0.001)
+
+        # Pull TOKEN low so subsequent pulses shift the single high bit upward
+        lgpio.gpio_write(h, TOKEN, 0)
+        time.sleep(0.001)
+
+        # 4. Shift token up to target level (Level 2 = 1 extra pulse, Level 3 = 2 extra pulses)
+        for _ in range(level - 1):
+            lgpio.gpio_write(h, PULSE, 1)
+            time.sleep(0.001)
+            lgpio.gpio_write(h, PULSE, 0)
+            time.sleep(0.001)
 
 
 def set_rumble(active=False):
@@ -110,9 +123,9 @@ def set_rumble(active=False):
     global RUMBLE_STATE
     RUMBLE_STATE = bool(active)
     if not HW_CONNECTED:
-        print(f"[HW SIM] Rumble Motor {'ON' if RUMBLE_STATE else 'OFF'}")
         return
-    lgpio.gpio_write(h, RUMBLE, 1 if RUMBLE_STATE else 0)
+    with _gpio_lock:
+        lgpio.gpio_write(h, RUMBLE, 1 if RUMBLE_STATE else 0)
 
 
 def toggle_rumble():
@@ -125,12 +138,18 @@ def deactivate_hardware_slots():
     """Clears the active level token and stops the rumble motor."""
     set_rumble(False)
     if not HW_CONNECTED:
-        print("[HW SIM] Deactivated all levels and MUX outputs.")
         return
     reset_level_shift_register()
-    lgpio.gpio_write(h, MUX_B0, 0)
-    lgpio.gpio_write(h, MUX_B1, 0)
-    lgpio.gpio_write(h, MUX_B2, 0)
+    with _gpio_lock:
+        lgpio.gpio_write(h, MUX_B0, 0)
+        lgpio.gpio_write(h, MUX_B1, 0)
+        lgpio.gpio_write(h, MUX_B2, 0)
+
+
+def stop_dispensing_hardware():
+    """Immediately stops the stepper motor, rumble motor, and clears level tokens."""
+    stop_motor()
+    deactivate_hardware_slots()
 
 
 def read_hx711(dt_pin=BASE_DT_PIN):
@@ -141,23 +160,24 @@ def read_hx711(dt_pin=BASE_DT_PIN):
     if not HW_CONNECTED:
         return 0
 
-    timeout = time.time() + 0.25
+    timeout = time.time() + 0.15
     while lgpio.gpio_read(h, dt_pin) == 1:
         if time.time() > timeout:
             return 0
         time.sleep(0.001)
 
     count = 0
-    for _ in range(24):
-        lgpio.gpio_write(h, SCK_PIN, 1)
-        count = count << 1
-        if lgpio.gpio_read(h, dt_pin) == 1:
-            count += 1
-        lgpio.gpio_write(h, SCK_PIN, 0)
+    with _gpio_lock:
+        for _ in range(24):
+            lgpio.gpio_write(h, SCK_PIN, 1)
+            count = count << 1
+            if lgpio.gpio_read(h, dt_pin) == 1:
+                count += 1
+            lgpio.gpio_write(h, SCK_PIN, 0)
 
-    # 25th pulse for 128 gain
-    lgpio.gpio_write(h, SCK_PIN, 1)
-    lgpio.gpio_write(h, SCK_PIN, 0)
+        # 25th pulse for 128 gain
+        lgpio.gpio_write(h, SCK_PIN, 1)
+        lgpio.gpio_write(h, SCK_PIN, 0)
 
     # Convert 2's complement
     if count & 0x800000:
@@ -166,43 +186,50 @@ def read_hx711(dt_pin=BASE_DT_PIN):
     return count
 
 
-def get_average(readings=3, dt_pin=BASE_DT_PIN):
+def get_average(readings=2, dt_pin=BASE_DT_PIN):
     """Takes multiple readings from the selected dt_pin, filters jumps, and averages them."""
     if not HW_CONNECTED:
         return 0
 
     valid_readings = []
     attempts = 0
-    while len(valid_readings) < readings and attempts < readings * 5:
+    while len(valid_readings) < readings and attempts < readings * 4:
         attempts += 1
         val = read_hx711(dt_pin=dt_pin)
         if val not in (8388607, -8388608, 0):
             valid_readings.append(val)
-        time.sleep(0.01)
+        if len(valid_readings) < readings:
+            time.sleep(0.005)
 
     if not valid_readings:
         return 0
     return sum(valid_readings) / len(valid_readings)
 
 
-def read_base_cup(readings=3):
+def read_base_cup(readings=2):
     """Reads the Main Cup load cell (BASE_DT_PIN)."""
     return get_average(readings=readings, dt_pin=BASE_DT_PIN)
 
 
-def read_canister(level, location, readings=3, settle_delay=0.05):
-    """Routes the flip-flop & MUX to (level, location) and reads MUX_DT_PIN."""
-    select_hardware_slot(level, location)
-    if settle_delay > 0:
-        time.sleep(settle_delay)
+def read_canister(level, location, readings=2, settle_delay=0.03, select_slot=True):
+    """
+    Routes the flip-flop & MUX to (level, location) if select_slot=True,
+    and reads MUX_DT_PIN.
+    """
+    if select_slot:
+        select_hardware_slot(level, location)
+        if settle_delay > 0:
+            time.sleep(settle_delay)
     return get_average(readings=readings, dt_pin=MUX_DT_PIN)
 
 
 def cleanup_gpio():
     """Ensure GPIO resources are freed when the window is closed."""
+    stop_motor()
     if HW_CONNECTED and h is not None:
         try:
             deactivate_hardware_slots()
+            close_motor_gpio()
             for pin in INPUT_PINS:
                 lgpio.gpio_free(h, pin)
             for pin in OUTPUT_PINS:
@@ -213,5 +240,5 @@ def cleanup_gpio():
 
 
 def run_motor_test():
-    """Runs the stepper motor for 4096 steps (1 revolution) in a background thread."""
-    threading.Thread(target=lambda: rotate_motor(4096, delay=0.001), daemon=True).start()
+    """Runs the stepper motor for 4096 steps (1 revolution) smoothly in a background thread."""
+    threading.Thread(target=lambda: rotate_motor(4096, delay=0.0012), daemon=True).start()
