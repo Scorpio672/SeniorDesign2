@@ -60,8 +60,9 @@ class VirtualKeyboard(tk.Toplevel):
         self.transient(parent)
         self.grab_set()
 
+        # Added '.' to support decimal calibration weights (e.g., 64.1)
         keys = [
-            ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', 'Back'],
+            ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '.', 'Back'],
             ['Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P'],
             ['A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L'],
             ['Z', 'X', 'C', 'V', 'B', 'N', 'M', 'Space', 'Done']
@@ -71,7 +72,7 @@ class VirtualKeyboard(tk.Toplevel):
             f = tk.Frame(self, bg=CARD_COLOR)
             f.pack(expand=True, fill="both", padx=5, pady=2)
             for k in row:
-                btn_width = 8 if k in ['Back', 'Space', 'Done'] else 4
+                btn_width = 7 if k in ['Back', 'Space', 'Done'] else 4
                 cmd = lambda val=k: self.press(val)
                 tk.Button(f, text=k, font=("Helvetica", 12, "bold"), bg="#333", fg="white",
                           activebackground=ACCENT_COLOR, relief="flat", width=btn_width,
@@ -125,6 +126,11 @@ class SpiceApp(tk.Tk):
             }
         }
 
+        # Calibration dictionary keyed by sensor ID ("BASE" or "L{lvl}_S{loc}")
+        # Format: {"offset": float, "scale": float} where grams = (raw - offset) / scale
+        self.calibrations = {}
+        self.init_default_calibrations()
+
         self.selected_item = None
         self.selected_is_seasoning = False
         self.target_slot_to_replace = None  # Tuple: (level, location)
@@ -152,6 +158,25 @@ class SpiceApp(tk.Tk):
             self.show_frame("HomeView")
         else:
             self.show_frame("InitialSetupView")
+
+    def init_default_calibrations(self):
+        self.calibrations["BASE"] = {"offset": 0.0, "scale": 1.0}
+        for lvl in range(1, NUM_LEVELS + 1):
+            for loc in range(1, SLOTS_PER_LEVEL + 1):
+                self.calibrations[f"L{lvl}_S{loc}"] = {"offset": 0.0, "scale": 1.0}
+
+    def get_sensor_calibration(self, sensor_key):
+        if sensor_key not in self.calibrations:
+            self.calibrations[sensor_key] = {"offset": 0.0, "scale": 1.0}
+        return self.calibrations[sensor_key]
+
+    def raw_to_grams(self, raw_val, sensor_key):
+        cal = self.get_sensor_calibration(sensor_key)
+        offset = cal.get("offset", 0.0)
+        scale = cal.get("scale", 1.0)
+        if abs(scale) < 1e-9:
+            scale = 1.0
+        return (raw_val - offset) / scale
 
     def init_default_spices(self):
         self.spices.clear()
@@ -307,6 +332,14 @@ class SpiceApp(tk.Tk):
 
                 if "seasonings" in data and isinstance(data["seasonings"], dict):
                     self.seasonings = data["seasonings"]
+
+                if "calibrations" in data and isinstance(data["calibrations"], dict):
+                    for k, v in data["calibrations"].items():
+                        if isinstance(v, dict):
+                            self.calibrations[k] = {
+                                "offset": float(v.get("offset", 0.0)),
+                                "scale": float(v.get("scale", 1.0))
+                            }
             else:
                 for slot_str, name in data.items():
                     slot_id = int(slot_str)
@@ -341,7 +374,8 @@ class SpiceApp(tk.Tk):
 
             payload = {
                 "spices": spice_list,
-                "seasonings": self.seasonings
+                "seasonings": self.seasonings,
+                "calibrations": self.calibrations
             }
             with open(spice_backend.CONFIG_FILE, "w") as f:
                 json.dump(payload, f, indent=4)
@@ -1433,7 +1467,7 @@ class SettingsView(tk.Frame):
                       f"Hardware Connected: {spice_backend.HW_CONNECTED}"
                   )).grid(row=1, column=1, padx=8, pady=6, sticky="nsew")
 
-        tk.Button(grid, text="Read Weight Sensors\n(Main Cup / Canister MUX)", font=FONT_BTN, bg=CARD_COLOR, fg=ACCENT_COLOR,
+        tk.Button(grid, text="Read & Calibrate Weight Sensors\n(Main Cup / Canister MUX)", font=FONT_BTN, bg=CARD_COLOR, fg=ACCENT_COLOR,
                   command=lambda: controller.show_frame("LoadCellDebugView")).grid(row=2, column=0, padx=8, pady=6, sticky="nsew")
 
         tk.Button(grid, text="Test Stepper Motor\n(Spin 1 Rev)", font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_COLOR,
@@ -1458,7 +1492,6 @@ class SettingsView(tk.Frame):
         self.update_rumble_btn_ui()
 
     def go_home(self):
-        # Ensure rumble motor is turned off when leaving Settings
         spice_backend.set_rumble(False)
         self.update_rumble_btn_ui()
         self.controller.show_frame("HomeView")
@@ -1490,18 +1523,19 @@ class SettingsView(tk.Frame):
         spice_backend.run_motor_test()
 
 
-# --- Load Cell Debug & Multi-Sensor Reader View ---
+# --- Load Cell Debug, Multi-Sensor Reader & Two-Point Calibration View ---
 class LoadCellDebugView(tk.Frame):
     def __init__(self, parent, controller):
         super().__init__(parent, bg=BG_COLOR)
         self.controller = controller
         self.update_job = None
-        self.max_adc = 8388607
+        self.last_raw_val = 0
 
         # Sensor selection state: "BASE" (Main Cup) or "MUX" (Canister)
         self.sensor_mode = "BASE"
         self.selected_level = 1
         self.selected_slot = 1
+        self.known_weight_var = tk.StringVar(value="64.1")
 
         side = tk.Frame(self, bg=CARD_COLOR, width=150)
         side.pack(side="left", fill="y", padx=5, pady=5)
@@ -1509,55 +1543,55 @@ class LoadCellDebugView(tk.Frame):
         create_nav_btn(side, "Back", self.go_back).pack(fill="x", pady=6, padx=5)
 
         self.body = tk.Frame(self, bg=BG_COLOR)
-        self.body.pack(side="right", fill="both", expand=True, padx=15, pady=10)
+        self.body.pack(side="right", fill="both", expand=True, padx=12, pady=6)
 
         # 1. Sensor Source Selector (Main Cup vs Canister MUX)
-        mode_frame = tk.Frame(self.body, bg=CARD_COLOR, padx=8, pady=6)
-        mode_frame.pack(fill="x", pady=4)
+        mode_frame = tk.Frame(self.body, bg=CARD_COLOR, padx=6, pady=4)
+        mode_frame.pack(fill="x", pady=2)
 
-        tk.Label(mode_frame, text="Sensor Source:", font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_MUTED).pack(side="left", padx=5)
+        tk.Label(mode_frame, text="Sensor:", font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_MUTED).pack(side="left", padx=4)
 
         self.base_btn = tk.Button(
             mode_frame,
             text=f"Main Cup (GPIO {spice_backend.BASE_DT_PIN})",
             font=FONT_BTN,
             relief="flat",
-            padx=10,
-            pady=4,
+            padx=8,
+            pady=3,
             command=lambda: self.set_sensor_mode("BASE")
         )
-        self.base_btn.pack(side="left", expand=True, fill="x", padx=4)
+        self.base_btn.pack(side="left", expand=True, fill="x", padx=3)
 
         self.mux_btn = tk.Button(
             mode_frame,
             text=f"Canister MUX (GPIO {spice_backend.MUX_DT_PIN})",
             font=FONT_BTN,
             relief="flat",
-            padx=10,
-            pady=4,
+            padx=8,
+            pady=3,
             command=lambda: self.set_sensor_mode("MUX")
         )
-        self.mux_btn.pack(side="left", expand=True, fill="x", padx=4)
+        self.mux_btn.pack(side="left", expand=True, fill="x", padx=3)
 
-        # 2. Canister Level & Slot Selector Frame (Active when in MUX mode)
-        self.mux_controls = tk.Frame(self.body, bg=CARD_COLOR, padx=8, pady=6)
-        self.mux_controls.pack(fill="x", pady=4)
+        # 2. Canister Level & Slot Selector Frame
+        self.mux_controls = tk.Frame(self.body, bg=CARD_COLOR, padx=6, pady=4)
+        self.mux_controls.pack(fill="x", pady=2)
 
         lvl_row = tk.Frame(self.mux_controls, bg=CARD_COLOR)
-        lvl_row.pack(fill="x", pady=2)
-        tk.Label(lvl_row, text="Level:", font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_MUTED, width=7, anchor="w").pack(side="left")
+        lvl_row.pack(fill="x", pady=1)
+        tk.Label(lvl_row, text="Level:", font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_MUTED, width=6, anchor="w").pack(side="left")
         self.lvl_btns = {}
         for lvl in range(1, NUM_LEVELS + 1):
             b = tk.Button(
-                lvl_row, text=f"Level {lvl}", font=FONT_BTN, relief="flat", width=10,
+                lvl_row, text=f"Level {lvl}", font=FONT_BTN, relief="flat", width=9,
                 command=lambda l=lvl: self.select_canister(l, self.selected_slot)
             )
-            b.pack(side="left", padx=4, expand=True, fill="x")
+            b.pack(side="left", padx=3, expand=True, fill="x")
             self.lvl_btns[lvl] = b
 
         slot_row = tk.Frame(self.mux_controls, bg=CARD_COLOR)
-        slot_row.pack(fill="x", pady=2)
-        tk.Label(slot_row, text="Slot:", font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_MUTED, width=7, anchor="w").pack(side="left")
+        slot_row.pack(fill="x", pady=1)
+        tk.Label(slot_row, text="Slot:", font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_MUTED, width=6, anchor="w").pack(side="left")
         self.slot_btns = {}
         for loc in range(1, SLOTS_PER_LEVEL + 1):
             b = tk.Button(
@@ -1567,18 +1601,94 @@ class LoadCellDebugView(tk.Frame):
             b.pack(side="left", padx=2, expand=True, fill="x")
             self.slot_btns[loc] = b
 
-        # 3. Live Readout Display
-        self.sensor_title_lbl = tk.Label(self.body, text="", font=FONT_SUBHEADER, bg=BG_COLOR, fg=TEXT_COLOR)
-        self.sensor_title_lbl.pack(pady=(12, 2))
+        # 3. Live Readout Display (Grams + Raw ADC)
+        readout_card = tk.Frame(self.body, bg=CARD_COLOR, padx=10, pady=6)
+        readout_card.pack(fill="x", pady=4)
 
-        self.route_info_lbl = tk.Label(self.body, text="", font=FONT_BODY, bg=BG_COLOR, fg=TEXT_MUTED)
-        self.route_info_lbl.pack(pady=2)
+        self.sensor_title_lbl = tk.Label(readout_card, text="", font=FONT_SUBHEADER, bg=CARD_COLOR, fg=TEXT_COLOR)
+        self.sensor_title_lbl.pack(anchor="w")
 
-        self.val_lbl = tk.Label(self.body, text="0", font=("Helvetica", 36, "bold"), bg=BG_COLOR, fg=ACCENT_COLOR)
-        self.val_lbl.pack(pady=6)
+        self.route_info_lbl = tk.Label(readout_card, text="", font=("Helvetica", 9), bg=CARD_COLOR, fg=TEXT_MUTED)
+        self.route_info_lbl.pack(anchor="w", pady=(0, 4))
 
-        self.canvas = tk.Canvas(self.body, bg="#262626", highlightthickness=0, width=500, height=45)
-        self.canvas.pack(pady=10)
+        vals_row = tk.Frame(readout_card, bg=CARD_COLOR)
+        vals_row.pack(fill="x", pady=2)
+
+        self.grams_lbl = tk.Label(vals_row, text="0.0 g", font=("Helvetica", 28, "bold"), bg=CARD_COLOR, fg=ACCENT_COLOR)
+        self.grams_lbl.pack(side="left", padx=(0, 20))
+
+        self.raw_lbl = tk.Label(
+            vals_row,
+            text="Raw ADC: 0\nZero Pt: 0 | Scale: 1.00 cts/g",
+            font=FONT_BODY,
+            bg=CARD_COLOR,
+            fg=TEXT_MUTED,
+            justify="left"
+        )
+        self.raw_lbl.pack(side="left")
+
+        self.canvas = tk.Canvas(readout_card, bg="#262626", highlightthickness=0, width=560, height=22)
+        self.canvas.pack(fill="x", pady=4)
+
+        # 4. Guided Two-Point Calibration Controls (Zero Point + Known Weight Point)
+        cal_card = tk.LabelFrame(
+            self.body, text=" Two-Point Calibration (Zero Point + Known Weight) ",
+            font=FONT_BTN, bg=CARD_COLOR, fg=ACCENT_COLOR, padx=8, pady=6
+        )
+        cal_card.pack(fill="x", pady=3)
+
+        top_cal_row = tk.Frame(cal_card, bg=CARD_COLOR)
+        top_cal_row.pack(fill="x", pady=2)
+
+        tk.Label(top_cal_row, text="Known Weight (g):", font=FONT_BODY, bg=CARD_COLOR, fg=TEXT_COLOR).pack(side="left", padx=2)
+
+        tk.Entry(
+            top_cal_row, textvariable=self.known_weight_var, font=FONT_SUBHEADER,
+            bg="#2A2A2A", fg="white", insertbackground="white", width=7
+        ).pack(side="left", padx=3)
+
+        tk.Button(
+            top_cal_row, text="KB", font=FONT_BTN, bg="#444", fg="white", relief="flat", width=3,
+            command=lambda: VirtualKeyboard(self, self.known_weight_var, "Enter Known Weight (g)")
+        ).pack(side="left", padx=3)
+
+        tk.Button(
+            top_cal_row,
+            text="Calibrate Sensor (Zero + Known Weight)",
+            font=FONT_BTN,
+            bg=ACCENT_COLOR,
+            fg="white",
+            activebackground=ACCENT_COLOR,
+            relief="flat",
+            padx=10,
+            pady=5,
+            command=self.run_two_point_calibration
+        ).pack(side="left", padx=8, expand=True, fill="x")
+
+        tk.Button(
+            top_cal_row,
+            text="Re-Zero Only",
+            font=FONT_BTN,
+            bg="#37474F",
+            fg="white",
+            activebackground=ACCENT_COLOR,
+            relief="flat",
+            padx=8,
+            pady=5,
+            command=self.tare_current_sensor
+        ).pack(side="right", padx=2)
+
+    def get_active_sensor_key(self):
+        if self.sensor_mode == "BASE":
+            return "BASE"
+        return f"L{self.selected_level}_S{self.selected_slot}"
+
+    def get_active_dt_pin(self):
+        return (
+            spice_backend.BASE_DT_PIN
+            if self.sensor_mode == "BASE"
+            else spice_backend.MUX_DT_PIN
+        )
 
     def on_show(self):
         self.set_sensor_mode(self.sensor_mode)
@@ -1620,7 +1730,7 @@ class LoadCellDebugView(tk.Frame):
             )
 
         if is_base:
-            self.sensor_title_lbl.config(text="Reading: Main Cup Load Cell")
+            self.sensor_title_lbl.config(text="Reading: Main Cup Load Cell (BASE)")
             self.route_info_lbl.config(
                 text=f"Data Pin: BASE_DT_PIN (GPIO {spice_backend.BASE_DT_PIN}) | Shared SCK: GPIO {spice_backend.SCK_PIN}"
             )
@@ -1635,6 +1745,107 @@ class LoadCellDebugView(tk.Frame):
                 text=f"Data Pin: MUX_DT_PIN (GPIO {spice_backend.MUX_DT_PIN}) | Token: Level {self.selected_level} | MUX: {mux_bits}"
             )
 
+    def run_two_point_calibration(self):
+        """
+        Guided two-point calibration:
+        1. Captures the Zero Point (empty sensor).
+        2. Captures the Known Weight Point (sensor loaded with known_grams).
+        3. Computes offset = zero_point and scale = (known_point - zero_point) / known_grams.
+        """
+        raw_str = self.known_weight_var.get().strip()
+        try:
+            known_grams = float(raw_str)
+            if known_grams <= 0:
+                raise ValueError
+        except ValueError:
+            messagebox.showwarning(
+                "Invalid Weight",
+                "Please enter a positive number for the known weight in grams (e.g., 64.1)."
+            )
+            return
+
+        sensor_key = self.get_active_sensor_key()
+        dt_pin = self.get_active_dt_pin()
+
+        # Pause periodic UI polling while taking multi-sample calibration readings
+        if self.update_job:
+            self.after_cancel(self.update_job)
+            self.update_job = None
+
+        try:
+            # --- POINT 1: ZERO POINT ---
+            step1_ok = messagebox.askokcancel(
+                "Step 1 of 2: Zero Point",
+                f"Calibrating Sensor '{sensor_key}':\n\n"
+                f"1. Remove all weight from '{sensor_key}' so it is completely empty.\n"
+                f"2. Tap OK to record the Zero Point."
+            )
+            if not step1_ok:
+                return
+
+            zero_point = float(spice_backend.get_average(readings=5, dt_pin=dt_pin))
+
+            # --- POINT 2: KNOWN WEIGHT POINT ---
+            step2_ok = messagebox.askokcancel(
+                "Step 2 of 2: Known Weight Point",
+                f"Zero Point recorded ({zero_point:,.0f}).\n\n"
+                f"1. Place the {known_grams:.1f}g reference weight onto '{sensor_key}'.\n"
+                f"2. Wait 1 second for it to settle, then tap OK."
+            )
+            if not step2_ok:
+                return
+
+            known_point = float(spice_backend.get_average(readings=5, dt_pin=dt_pin))
+            delta = known_point - zero_point
+
+            if abs(delta) < 1e-3:
+                messagebox.showwarning(
+                    "Calibration Failed",
+                    f"Zero Point ({zero_point:,.0f}) and Known Weight Point ({known_point:,.0f}) are identical!\n\n"
+                    "No change in ADC reading was detected. Check wiring and hardware connection."
+                )
+                return
+
+            scale_factor = delta / known_grams
+
+            cal = self.controller.get_sensor_calibration(sensor_key)
+            cal["offset"] = zero_point
+            cal["scale"] = scale_factor
+
+            # If calibrating a canister, optionally sync its stored spice weight
+            if self.sensor_mode == "MUX":
+                spice_name, _ = self.controller.get_spice_at(self.selected_level, self.selected_slot)
+                if spice_name and not is_empty_name(spice_name):
+                    self.controller.spices[spice_name]["weight"] = round(known_grams, 2)
+
+            self.controller.save_config()
+
+            messagebox.showinfo(
+                "Two-Point Calibration Complete",
+                f"Sensor '{sensor_key}' calibrated to grams!\n\n"
+                f"• Zero Point (0.0g): {zero_point:,.0f}\n"
+                f"• Known Point ({known_grams:.1f}g): {known_point:,.0f}\n"
+                f"• Net Delta: {delta:,.0f} counts\n"
+                f"• Scale Factor: {scale_factor:,.2f} counts/g"
+            )
+        finally:
+            self.update_sensor()
+
+    def tare_current_sensor(self):
+        """Quickly updates only the zero point (offset) while keeping the existing scale factor."""
+        sensor_key = self.get_active_sensor_key()
+        dt_pin = self.get_active_dt_pin()
+        raw_zero = float(spice_backend.get_average(readings=4, dt_pin=dt_pin))
+
+        cal = self.controller.get_sensor_calibration(sensor_key)
+        cal["offset"] = raw_zero
+        self.controller.save_config()
+
+        messagebox.showinfo(
+            "Sensor Re-Zeroed",
+            f"Sensor '{sensor_key}' Zero Point updated to: {raw_zero:,.0f}"
+        )
+
     def go_back(self):
         if self.update_job:
             self.after_cancel(self.update_job)
@@ -1643,20 +1854,30 @@ class LoadCellDebugView(tk.Frame):
         self.controller.show_frame("SettingsView")
 
     def update_sensor(self):
-        active_dt_pin = (
-            spice_backend.BASE_DT_PIN
-            if self.sensor_mode == "BASE"
-            else spice_backend.MUX_DT_PIN
+        dt_pin = self.get_active_dt_pin()
+        sensor_key = self.get_active_sensor_key()
+
+        raw_val = spice_backend.get_average(readings=2, dt_pin=dt_pin)
+        self.last_raw_val = raw_val
+
+        cal = self.controller.get_sensor_calibration(sensor_key)
+        offset = cal.get("offset", 0.0)
+        scale = cal.get("scale", 1.0)
+        grams = self.controller.raw_to_grams(raw_val, sensor_key)
+
+        if abs(scale - 1.0) < 1e-6 and abs(offset) < 1e-6:
+            self.grams_lbl.config(text=f"{grams:,.1f} g (Uncalibrated)")
+        else:
+            self.grams_lbl.config(text=f"{grams:,.1f} g")
+
+        self.raw_lbl.config(
+            text=f"Raw ADC: {int(raw_val):,}\nZero Pt: {offset:,.0f} | Scale: {scale:,.2f} cts/g"
         )
-        raw_val = int(spice_backend.get_average(readings=2, dt_pin=active_dt_pin))
-        display_val = max(0, min(abs(raw_val), self.max_adc))
-        pct = display_val / self.max_adc
 
-        self.val_lbl.config(text=f"{raw_val:,}")
-
+        pct = max(0.0, min(abs(grams) / self.controller.max_capacity, 1.0))
         self.canvas.delete("all")
-        w = 500
-        h = 45
+        w = self.canvas.winfo_width() or 560
+        h = 22
         fill_w = w * pct
         self.canvas.create_rectangle(0, 0, fill_w, h, fill=ACCENT_COLOR, outline="")
 
