@@ -1692,14 +1692,14 @@ class DispensingProgressView(tk.Frame):
                         cur_canister_g = self.controller.read_sensor_grams(
                             level=lvl, location=loc, readings=1, select_slot=False
                         )
-                        canister_loss = max(0.0, start_canister_g - cur_canister_g)
+                        canister_loss = 0#max(0.0, start_canister_g - cur_canister_g)
 
-                        if use_base_cup:
-                            cur_base_g = self.controller.read_sensor_grams(is_base=True, readings=1)
-                            cup_gain = max(0.0, cur_base_g - start_base_g)
-                            dispensed_g = cup_gain if cup_gain > 0.05 else canister_loss
-                        else:
-                            dispensed_g = canister_loss
+                        # if use_base_cup:
+                        cur_base_g = self.controller.read_sensor_grams(is_base=True, readings=1)
+                        cup_gain = max(0.0, cur_base_g - start_base_g)
+                        dispensed_g = cup_gain if cup_gain > 0.05 else canister_loss
+                        # else:
+                        #     dispensed_g = canister_loss
 
                         data["weight"] = cur_canister_g
                     else:
