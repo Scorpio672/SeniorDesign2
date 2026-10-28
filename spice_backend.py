@@ -21,7 +21,7 @@ CONFIG_FILE = "spice_config.json"
 # --- Hardware Setup (Raspberry Pi 5 RP1 Chip) ---
 MUX_DT_PIN = 26   # GPIO 26 (Physical 37) - Canister MUX HX711 Data
 BASE_DT_PIN = 14  # GPIO 14 (Physical 8)  - Main Cup HX711 Data
-SCK_PIN = 3       # GPIO 3  (Physical 5)  - Shared HX711 Clock
+SCK_PIN = 17       # GPIO 17  (Physical 11)  - Shared HX711 Clock
 
 # Level Shift Register / Flip-Flop Pins
 TOKEN = 18        # GPIO 18 (Physical 12)
