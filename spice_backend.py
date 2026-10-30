@@ -38,6 +38,7 @@ HW_CONNECTED = False
 RUMBLE_STATE = False
 h = None
 _gpio_lock = threading.Lock()
+_hx711_lock = threading.Lock()
 
 
 def init_hardware():
@@ -96,33 +97,34 @@ def select_hardware_slot(level, location):
     if not HW_CONNECTED:
         return
 
-    # 1. Clear flip-flops so no level is enabled while switching
-    reset_level_shift_register()
+    with _hx711_lock:
+        # 1. Clear flip-flops so no level is enabled while switching
+        reset_level_shift_register()
 
-    with _gpio_lock:
-        # 2. Set MUX selector lines for location (0-7)
-        lgpio.gpio_write(h, MUX_B0, b0)
-        lgpio.gpio_write(h, MUX_B1, b1)
-        lgpio.gpio_write(h, MUX_B2, b2)
+        with _gpio_lock:
+            # 2. Set MUX selector lines for location (0-7)
+            lgpio.gpio_write(h, MUX_B0, b0)
+            lgpio.gpio_write(h, MUX_B1, b1)
+            lgpio.gpio_write(h, MUX_B2, b2)
 
-        # 3. Pass TOKEN into Level 1 on the first rising edge of PULSE
-        lgpio.gpio_write(h, TOKEN, 1)
-        time.sleep(0.001)
-        lgpio.gpio_write(h, PULSE, 1)
-        time.sleep(0.001)
-        lgpio.gpio_write(h, PULSE, 0)
-        time.sleep(0.001)
-
-        # Pull TOKEN low so subsequent pulses shift the single high bit upward
-        lgpio.gpio_write(h, TOKEN, 0)
-        time.sleep(0.001)
-
-        # 4. Shift token up to target level (Level 2 = 1 extra pulse, Level 3 = 2 extra pulses)
-        for _ in range(level - 1):
+            # 3. Pass TOKEN into Level 1 on the first rising edge of PULSE
+            lgpio.gpio_write(h, TOKEN, 1)
+            time.sleep(0.001)
             lgpio.gpio_write(h, PULSE, 1)
             time.sleep(0.001)
             lgpio.gpio_write(h, PULSE, 0)
             time.sleep(0.001)
+
+            # Pull TOKEN low so subsequent pulses shift the single high bit upward
+            lgpio.gpio_write(h, TOKEN, 0)
+            time.sleep(0.001)
+
+            # 4. Shift token up to target level (Level 2 = 1 extra pulse, Level 3 = 2 extra pulses)
+            for _ in range(level - 1):
+                lgpio.gpio_write(h, PULSE, 1)
+                time.sleep(0.001)
+                lgpio.gpio_write(h, PULSE, 0)
+                time.sleep(0.001)
 
 
 def set_rumble(active=False):
@@ -146,11 +148,12 @@ def deactivate_hardware_slots():
     set_rumble(False)
     if not HW_CONNECTED:
         return
-    reset_level_shift_register()
-    with _gpio_lock:
-        lgpio.gpio_write(h, MUX_B0, 0)
-        lgpio.gpio_write(h, MUX_B1, 0)
-        lgpio.gpio_write(h, MUX_B2, 0)
+    with _hx711_lock:
+        reset_level_shift_register()
+        with _gpio_lock:
+            lgpio.gpio_write(h, MUX_B0, 0)
+            lgpio.gpio_write(h, MUX_B1, 0)
+            lgpio.gpio_write(h, MUX_B2, 0)
 
 
 def stop_dispensing_hardware():
@@ -159,53 +162,51 @@ def stop_dispensing_hardware():
     deactivate_hardware_slots()
 
 
-def read_hx711(dt_pin=BASE_DT_PIN):
+def read_hx711(dt_pin=BASE_DT_PIN, timeout=0.12):
     """
     Reads 24 bits of data from the specified HX711 data pin (MUX_DT_PIN or BASE_DT_PIN)
-    using the shared SCK_PIN.
+    using the shared SCK_PIN. Uses a timeout so disconnected sensors never freeze threads.
     """
     if not HW_CONNECTED:
         return 0
 
-    # timeout = time.time() + 0.15
-    # Wait for the HX711 to pull the data line LOW (ready state)
-    while lgpio.gpio_read(h, dt_pin) == 1:
-        # if time.time() > timeout:
-        #     return 0
-        time.sleep(0.001)
+    with _hx711_lock:
+        deadline = time.perf_counter() + timeout
+        # Wait for the HX711 to pull the data line LOW (ready state)
+        while lgpio.gpio_read(h, dt_pin) == 1:
+            if time.perf_counter() > deadline:
+                return 0
+            time.sleep(0.001)
 
-    # time.sleep(0.0000001)
-    count = 0
-    with _gpio_lock:
-        for _ in range(24):
-            # Pulse HIGH
+        count = 0
+        with _gpio_lock:
+            for _ in range(24):
+                # Pulse HIGH
+                lgpio.gpio_write(h, SCK_PIN, 1)
+                i = 0
+                while i < 10:
+                    i += 1
+
+                # Read Data while SCK is HIGH
+                count = count << 1
+                if lgpio.gpio_read(h, dt_pin) == 1:
+                    count += 1
+
+                # Pulse LOW
+                lgpio.gpio_write(h, SCK_PIN, 0)
+
+            # 25th pulse for 128 gain (Channel A)
             lgpio.gpio_write(h, SCK_PIN, 1)
-            # time.sleep(0.000001)
             i = 0
             while i < 10:
-                i = i + 1
-            
-            # Read Data while SCK is HIGH
-            count = count << 1
-            if lgpio.gpio_read(h, dt_pin) == 1:
-                count += 1
-                
-            # Pulse LOW
+                i += 1
             lgpio.gpio_write(h, SCK_PIN, 0)
-            # time.sleep(0.000001)
 
-    # 25th pulse for 128 gain (Channel A)
-    lgpio.gpio_write(h, SCK_PIN, 1)
-    # Dummy operation to create a tiny natural delay before pulling LOW
-    # _ = 1 + 1 
-    # time.sleep(0.0000001)
-    lgpio.gpio_write(h, SCK_PIN, 0)
+        # Convert 2's complement
+        if count & 0x800000:
+            count -= 0x1000000
 
-    # Convert 2's complement
-    if count & 0x800000:
-        count -= 0x1000000
-
-    return count
+        return count
 
 
 def get_average(readings=2, dt_pin=BASE_DT_PIN):
@@ -215,13 +216,14 @@ def get_average(readings=2, dt_pin=BASE_DT_PIN):
 
     valid_readings = []
     attempts = 0
-    while len(valid_readings) < readings and attempts < readings * 4:
+    max_attempts = max(readings * 3, 2)
+    while len(valid_readings) < readings and attempts < max_attempts:
         attempts += 1
         val = read_hx711(dt_pin=dt_pin)
         if val not in (8388607, -8388608, 0):
             valid_readings.append(val)
         if len(valid_readings) < readings:
-            time.sleep(0.005)
+            time.sleep(0.004)
 
     if not valid_readings:
         return 0

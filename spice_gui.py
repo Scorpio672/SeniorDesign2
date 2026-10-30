@@ -160,8 +160,10 @@ class SpiceApp(tk.Tk):
 
         if os.path.exists(spice_backend.CONFIG_FILE):
             self.load_config()
-            self.refresh_all_canister_weights()
             self.show_frame("HomeView")
+            self.refresh_all_canister_weights_async(
+                on_complete=lambda: self.frames["HomeView"].on_show()
+            )
         else:
             self.show_frame("InitialSetupView")
 
@@ -239,7 +241,7 @@ class SpiceApp(tk.Tk):
 
     def refresh_all_canister_weights(self):
         """Polls all active canister sensors (setting uncalibrated ones to 0.0g)."""
-        for name, data in self.spices.items():
+        for name, data in list(self.spices.items()):
             lvl = data["level"]
             loc = data["location"]
             s_key = slot_sensor_key(lvl, loc)
@@ -248,6 +250,26 @@ class SpiceApp(tk.Tk):
             elif spice_backend.HW_CONNECTED:
                 data["weight"] = self.read_sensor_grams(level=lvl, location=loc, readings=2)
         spice_backend.deactivate_hardware_slots()
+
+    def refresh_all_canister_weights_async(self, on_complete=None):
+        """Polls all canister sensors in a background thread so the GUI stays responsive."""
+        def _worker():
+            self.refresh_all_canister_weights()
+            if on_complete:
+                self.after(0, on_complete)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def refresh_level_weights_async(self, level, on_complete=None):
+        """Polls only the 8 slots on a given level in a background thread."""
+        def _worker():
+            for loc in range(1, SLOTS_PER_LEVEL + 1):
+                self.refresh_canister_weight(level, loc)
+            spice_backend.deactivate_hardware_slots()
+            if on_complete:
+                self.after(0, on_complete)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def init_default_spices(self):
         self.spices.clear()
@@ -511,16 +533,18 @@ def create_level_tabs(parent, current_level, on_select_callback):
     return bar
 
 
-# --- Guided Initial Setup & Sensor Calibration Wizard (Includes Main Cup + 3 Levels x 8 Slots) ---
+# --- Guided Initial Setup & Sensor Calibration Wizard (Threaded Polling & Actions) ---
 class InitialSetupView(tk.Frame):
     def __init__(self, parent, controller):
         super().__init__(parent, bg=BG_COLOR)
         self.controller = controller
-        # Wizard mode: "BASE" for Main Cup setup, or "CANISTER" for (level, slot)
         self.wizard_mode = "BASE"
         self.current_level = 1
         self.current_slot = 1
         self.poll_job = None
+        self.polling_active = False
+        self.latest_raw_val = 0.0
+        self.action_busy = False
 
         self.spice_name_var = tk.StringVar(value="")
         self.known_weight_var = tk.StringVar(value="64.1")
@@ -554,7 +578,7 @@ class InitialSetupView(tk.Frame):
         self.slot_title_lbl = tk.Label(self.card, text="", font=FONT_SUBHEADER, bg=CARD_COLOR, fg=TEXT_COLOR)
         self.slot_title_lbl.pack(anchor="w", pady=(0, 4))
 
-        # Step A: Spice Name or Mark Empty (Dynamic row: shown for canisters, informative banner for Main Cup)
+        # Step A: Spice Name or Mark Empty
         self.name_row = tk.Frame(self.card, bg=CARD_COLOR)
         self.name_row.pack(fill="x", pady=4)
 
@@ -587,8 +611,9 @@ class InitialSetupView(tk.Frame):
         cal_actions = tk.Frame(self.sensor_box, bg=CARD_COLOR)
         cal_actions.pack(fill="x", pady=6)
 
-        tk.Button(cal_actions, text="1. Zero / Tare Empty", font=FONT_BTN, bg="#37474F", fg="white",
-                  relief="flat", padx=10, pady=6, command=self.zero_current_sensor).pack(side="left", padx=(0, 10))
+        self.zero_btn = tk.Button(cal_actions, text="1. Zero / Tare Empty", font=FONT_BTN, bg="#37474F", fg="white",
+                                  relief="flat", padx=10, pady=6, command=self.zero_current_sensor)
+        self.zero_btn.pack(side="left", padx=(0, 10))
 
         tk.Label(cal_actions, text="Known Weight (g):", font=FONT_BODY, bg=CARD_COLOR, fg=TEXT_COLOR).pack(side="left", padx=2)
         tk.Entry(cal_actions, textvariable=self.known_weight_var, font=FONT_SUBHEADER, bg="#2A2A2A", fg="white",
@@ -596,8 +621,9 @@ class InitialSetupView(tk.Frame):
         tk.Button(cal_actions, text="KB", font=FONT_BTN, bg="#444", fg="white", relief="flat", width=3,
                   command=lambda: VirtualKeyboard(self, self.known_weight_var, "Known Weight (g)")).pack(side="left", padx=3)
 
-        tk.Button(cal_actions, text="2. Calibrate Weight", font=FONT_BTN, bg=ACCENT_COLOR, fg="white",
-                  relief="flat", padx=10, pady=6, command=self.calibrate_current_sensor).pack(side="right", padx=2)
+        self.cal_btn = tk.Button(cal_actions, text="2. Calibrate Weight", font=FONT_BTN, bg=ACCENT_COLOR, fg="white",
+                                 relief="flat", padx=10, pady=6, command=self.calibrate_current_sensor)
+        self.cal_btn.pack(side="right", padx=2)
 
         # Bottom Navigation Bar
         bottom = tk.Frame(self, bg=BG_COLOR)
@@ -615,14 +641,25 @@ class InitialSetupView(tk.Frame):
                   height=2, command=self.finish_wizard).pack(side="right", fill="x", expand=True, padx=4)
 
     def on_show(self):
-        # Start wizard on Main Cup (BASE) calibration first, then proceed through L1..L3 canisters
         self.select_main_cup()
-        self.poll_sensor()
+        if not self.polling_active:
+            self.polling_active = True
+            threading.Thread(target=self._sensor_poll_worker, daemon=True).start()
+        self.update_ui_from_latest()
 
     def stop_polling(self):
+        self.polling_active = False
         if self.poll_job:
             self.after_cancel(self.poll_job)
             self.poll_job = None
+
+    def _sensor_poll_worker(self):
+        """Background thread that continuously reads the active HX711 without blocking Tkinter."""
+        while self.polling_active:
+            if not self.action_busy:
+                _, dt_pin = self.get_active_wizard_sensor()
+                self.latest_raw_val = spice_backend.get_average(readings=2, dt_pin=dt_pin)
+            time.sleep(0.12)
 
     def _build_top_tabs(self):
         for w in self.tab_holder.winfo_children():
@@ -655,7 +692,7 @@ class InitialSetupView(tk.Frame):
         if self.wizard_mode == "CANISTER":
             self.save_current_slot_state()
         self.wizard_mode = "BASE"
-        spice_backend.deactivate_hardware_slots()
+        threading.Thread(target=spice_backend.deactivate_hardware_slots, daemon=True).start()
         self._build_top_tabs()
 
         for s, btn in self.slot_btns.items():
@@ -668,7 +705,6 @@ class InitialSetupView(tk.Frame):
         )
         self.sensor_box.config(text=" Main Cup Load Cell Calibration (BASE_DT_PIN) ")
 
-        # Disable spice name entry when on Main Cup tab, and allow skipping
         self.spice_name_var.set("MAIN DISPENSING CUP")
         self.name_entry.config(state="disabled")
         self.kb_name_btn.config(state="disabled")
@@ -679,7 +715,7 @@ class InitialSetupView(tk.Frame):
         self.wizard_mode = "CANISTER"
         self.current_level = level
         self.current_slot = slot
-        spice_backend.select_hardware_slot(level, slot)
+        threading.Thread(target=spice_backend.select_hardware_slot, args=(level, slot), daemon=True).start()
         self._build_top_tabs()
 
         self.name_entry.config(state="normal")
@@ -728,8 +764,7 @@ class InitialSetupView(tk.Frame):
             self.controller.set_spice_at(lvl, loc, "EMPTY", weight=0.0)
         else:
             if self.controller.is_sensor_calibrated(s_key):
-                raw_val = spice_backend.get_average(readings=2, dt_pin=spice_backend.MUX_DT_PIN)
-                w = self.controller.raw_to_grams(raw_val, s_key)
+                w = self.controller.raw_to_grams(self.latest_raw_val, s_key)
             else:
                 w = 0.0
             self.controller.set_spice_at(lvl, loc, raw_name, weight=w)
@@ -772,8 +807,22 @@ class InitialSetupView(tk.Frame):
         self.select_canister_slot(new_lvl, new_slot)
 
     def zero_current_sensor(self):
+        if self.action_busy:
+            return
+        self.action_busy = True
+        self.zero_btn.config(state="disabled", text="Zeroing...")
         s_key, dt_pin = self.get_active_wizard_sensor()
-        raw_zero = spice_backend.get_average(readings=4, dt_pin=dt_pin)
+
+        def _worker():
+            raw_zero = spice_backend.get_average(readings=4, dt_pin=dt_pin)
+            self.latest_raw_val = raw_zero
+            self.after(0, lambda: self._finish_zero(s_key, raw_zero))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _finish_zero(self, s_key, raw_zero):
+        self.action_busy = False
+        self.zero_btn.config(state="normal", text="1. Zero / Tare Empty")
         cal = self.controller.get_sensor_calibration(s_key)
         cal["offset"] = float(raw_zero)
         self.controller.save_config()
@@ -781,6 +830,8 @@ class InitialSetupView(tk.Frame):
         messagebox.showinfo("Zeroed", f"{label} zero offset saved ({raw_zero:,.0f}).\nNow place known weight and tap '2. Calibrate Weight'.")
 
     def calibrate_current_sensor(self):
+        if self.action_busy:
+            return
         try:
             known_g = float(self.known_weight_var.get().strip())
             if known_g <= 0:
@@ -789,10 +840,22 @@ class InitialSetupView(tk.Frame):
             messagebox.showwarning("Invalid Weight", "Enter a positive known weight in grams (e.g., 64.1).")
             return
 
+        self.action_busy = True
+        self.cal_btn.config(state="disabled", text="Calibrating...")
         s_key, dt_pin = self.get_active_wizard_sensor()
+
+        def _worker():
+            raw_loaded = spice_backend.get_average(readings=4, dt_pin=dt_pin)
+            self.latest_raw_val = raw_loaded
+            self.after(0, lambda: self._finish_calibrate(s_key, known_g, raw_loaded))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _finish_calibrate(self, s_key, known_g, raw_loaded):
+        self.action_busy = False
+        self.cal_btn.config(state="normal", text="2. Calibrate Weight")
         cal = self.controller.get_sensor_calibration(s_key)
         offset = cal.get("offset", 0.0)
-        raw_loaded = spice_backend.get_average(readings=4, dt_pin=dt_pin)
         delta = raw_loaded - offset
 
         if abs(delta) < 1e-3:
@@ -831,9 +894,11 @@ class InitialSetupView(tk.Frame):
         self.controller.save_config()
         messagebox.showinfo("Calibrated", f"Sensor '{s_key}' calibrated to {known_g:.1f}g!")
 
-    def poll_sensor(self):
-        s_key, dt_pin = self.get_active_wizard_sensor()
-        raw_val = spice_backend.get_average(readings=2, dt_pin=dt_pin)
+    def update_ui_from_latest(self):
+        if not self.polling_active:
+            return
+        s_key, _ = self.get_active_wizard_sensor()
+        raw_val = self.latest_raw_val
         cal = self.controller.get_sensor_calibration(s_key)
         is_cal = self.controller.is_sensor_calibrated(s_key)
         grams = self.controller.raw_to_grams(raw_val, s_key)
@@ -846,15 +911,18 @@ class InitialSetupView(tk.Frame):
         self.live_raw_lbl.config(
             text=f"Raw ADC: {int(raw_val):,} | Offset: {cal['offset']:,.0f} | Scale: {cal['scale']:,.2f}"
         )
-        self.poll_job = self.after(250, self.poll_sensor)
+        self.poll_job = self.after(150, self.update_ui_from_latest)
 
     def finish_wizard(self):
         self.save_current_slot_state()
         self.stop_polling()
-        spice_backend.deactivate_hardware_slots()
-        self.controller.refresh_all_canister_weights()
-        self.controller.save_config()
         self.controller.show_frame("HomeView")
+        self.controller.refresh_all_canister_weights_async(
+            on_complete=lambda: (
+                self.controller.save_config(),
+                self.controller.frames["HomeView"].on_show()
+            )
+        )
 
 
 # --- Home View ---
@@ -952,13 +1020,17 @@ class IndividualSpicesView(tk.Frame):
             w.destroy()
         create_level_tabs(self.tab_holder, self.current_level, self.switch_level).pack()
 
+        # Render immediately using cached weights, then refresh in background
+        self._render_cards()
+        self.controller.refresh_level_weights_async(level, on_complete=self._render_cards)
+
+    def _render_cards(self):
         for w in self.cards_frame.winfo_children():
             w.destroy()
 
         for loc in range(1, SLOTS_PER_LEVEL + 1):
             r = 0 if loc <= 4 else 1
             c = (loc - 1) % 4
-            self.controller.refresh_canister_weight(self.current_level, loc)
             name, data = self.controller.get_spice_at(self.current_level, loc)
             empty = is_empty_name(name)
             s_key = slot_sensor_key(self.current_level, loc)
@@ -982,8 +1054,6 @@ class IndividualSpicesView(tk.Frame):
             btn.grid(row=r, column=c, padx=5, pady=5, sticky="nsew")
             self.cards_frame.grid_columnconfigure(c, weight=1)
             self.cards_frame.grid_rowconfigure(r, weight=1)
-
-        spice_backend.deactivate_hardware_slots()
 
     def select_spice(self, name):
         self.controller.selected_item = name
@@ -1079,7 +1149,8 @@ class ReplaceSpiceInputView(tk.Frame):
         self.sensor_info_lbl = tk.Label(center, text="", font=FONT_BODY, bg=BG_COLOR, fg=TEXT_MUTED)
         self.sensor_info_lbl.pack(pady=8)
 
-        create_nav_btn(center, "Save & Read Sensor", self.save_spice, bg=ACCENT_COLOR, fg="white", width=22).pack(pady=12)
+        self.save_btn = create_nav_btn(center, "Save & Read Sensor", self.save_spice, bg=ACCENT_COLOR, fg="white", width=22)
+        self.save_btn.pack(pady=12)
 
     def on_show(self):
         lvl, loc = self.controller.target_slot_to_replace
@@ -1090,9 +1161,12 @@ class ReplaceSpiceInputView(tk.Frame):
 
         s_key = slot_sensor_key(lvl, loc)
         if self.controller.is_sensor_calibrated(s_key):
-            w = self.controller.read_sensor_grams(level=lvl, location=loc, readings=2)
-            spice_backend.deactivate_hardware_slots()
-            self.sensor_info_lbl.config(text=f"Calibrated Sensor Reading: {w:.1f}g")
+            self.sensor_info_lbl.config(text="Reading calibrated sensor...")
+            def _read_worker():
+                w = self.controller.read_sensor_grams(level=lvl, location=loc, readings=2)
+                spice_backend.deactivate_hardware_slots()
+                self.after(0, lambda: self.sensor_info_lbl.config(text=f"Calibrated Sensor Reading: {w:.1f}g"))
+            threading.Thread(target=_read_worker, daemon=True).start()
         else:
             self.sensor_info_lbl.config(text="Sensor Uncalibrated: Weight will be 0.0g until calibrated.")
 
@@ -1103,13 +1177,21 @@ class ReplaceSpiceInputView(tk.Frame):
             return
 
         lvl, loc = self.controller.target_slot_to_replace
-        if is_empty_name(new_name):
-            self.controller.set_spice_at(lvl, loc, "EMPTY", weight=0.0)
-        else:
-            self.controller.set_spice_at(lvl, loc, new_name)
+        self.save_btn.config(state="disabled", text="Reading Sensor...")
 
-        spice_backend.deactivate_hardware_slots()
-        self.controller.save_config()
+        def _save_worker():
+            if is_empty_name(new_name):
+                self.controller.set_spice_at(lvl, loc, "EMPTY", weight=0.0)
+            else:
+                self.controller.set_spice_at(lvl, loc, new_name)
+            spice_backend.deactivate_hardware_slots()
+            self.controller.save_config()
+            self.after(0, self._on_save_done)
+
+        threading.Thread(target=_save_worker, daemon=True).start()
+
+    def _on_save_done(self):
+        self.save_btn.config(state="normal", text="Save & Read Sensor")
         self.controller.show_frame("IndividualSpicesView")
 
 
@@ -1222,7 +1304,14 @@ class MoveSpiceView(tk.Frame):
             if not confirm:
                 return
 
-        self.controller.move_spice(src_name, level, location)
+        def _move_worker():
+            self.controller.move_spice(src_name, level, location)
+            spice_backend.deactivate_hardware_slots()
+            self.after(0, lambda: self._finish_move(src_name, level, location))
+
+        threading.Thread(target=_move_worker, daemon=True).start()
+
+    def _finish_move(self, src_name, level, location):
         messagebox.showinfo(
             "Location Updated",
             f"'{src_name}' moved to Level {level}, Slot {location}.\n"
@@ -1431,7 +1520,7 @@ class SeasoningRatiosView(tk.Frame):
         self.controller.show_frame("SeasoningsView")
 
 
-# --- Dispense Prep View ---
+# --- Dispense Prep View (Threaded Sensor Verification) ---
 class DispensePrepView(tk.Frame):
     def __init__(self, parent, controller):
         super().__init__(parent, bg=BG_COLOR)
@@ -1439,6 +1528,7 @@ class DispensePrepView(tk.Frame):
         self.grams = 5.0
         self.hold_start_time = None
         self.hold_job = None
+        self.verifying = False
 
         side = tk.Frame(self, bg=CARD_COLOR, width=150)
         side.pack(side="left", fill="y", padx=5, pady=5)
@@ -1477,6 +1567,8 @@ class DispensePrepView(tk.Frame):
         self.dispense_btn.pack(pady=8)
 
     def on_show(self):
+        self.verifying = False
+        self.dispense_btn.config(state="normal", text="DISPENSE")
         item = self.controller.selected_item
         self.title_lbl.config(text=f"Dispensing: {item}")
         self.grams = 5.0
@@ -1485,13 +1577,20 @@ class DispensePrepView(tk.Frame):
 
         if not self.controller.selected_is_seasoning and item in self.controller.spices:
             d = self.controller.spices[item]
-            self.controller.refresh_canister_weight(d["level"], d["location"])
-            spice_backend.deactivate_hardware_slots()
             s_key = slot_sensor_key(d["level"], d["location"])
             cal_txt = "" if self.controller.is_sensor_calibrated(s_key) else " [UNCALIBRATED -> 0g]"
             self.loc_lbl.config(
                 text=f"Sensor Weight: {d['weight']:.1f}g{cal_txt} (Level {d['level']}, Slot {d['location']})"
             )
+
+            def _refresh_single():
+                self.controller.refresh_canister_weight(d["level"], d["location"])
+                spice_backend.deactivate_hardware_slots()
+                self.after(0, lambda: self.loc_lbl.config(
+                    text=f"Sensor Weight: {d['weight']:.1f}g{cal_txt} (Level {d['level']}, Slot {d['location']})"
+                ))
+
+            threading.Thread(target=_refresh_single, daemon=True).start()
         else:
             blend = self.controller.seasonings.get(item, {})
             ing_list = [f"{s_name} ({int(ratio * 100)}%)" for s_name, ratio in blend.items()]
@@ -1523,59 +1622,76 @@ class DispensePrepView(tk.Frame):
             self.hold_job = None
 
     def verify_and_dispense(self):
-        if not self.controller.selected_is_seasoning:
-            spice_name = self.controller.selected_item
-            loaded_key = self.controller.get_loaded_spice_key(spice_name)
-            if not loaded_key:
-                self.error_lbl.config(text=f"Missing Ingredient: {spice_name} is not loaded on the rack!")
-                return
-            d = self.controller.spices[loaded_key]
-            avail = self.controller.refresh_canister_weight(d["level"], d["location"])
-            spice_backend.deactivate_hardware_slots()
-            if avail < self.grams:
-                self.error_lbl.config(
-                    text=f"Insufficient {loaded_key}: Needs {self.grams:.1f}g, sensor reads {avail:.1f}g!"
-                )
-                return
-            self.controller.active_dispense_targets = {loaded_key: self.grams}
-            self.controller.show_frame("DispensingProgressView")
+        if self.verifying:
             return
+        self.verifying = True
+        self.error_lbl.config(text="")
+        self.dispense_btn.config(state="disabled", text="CHECKING SENSORS...")
+        target_grams = self.grams
 
-        blend = self.controller.seasonings[self.controller.selected_item]
-        missing_ingredients = []
-        insufficient_ingredients = []
-        resolved_targets = {}
-
-        for ingredient_name, ratio in blend.items():
-            needed = self.grams * ratio
-            loaded_key = self.controller.get_loaded_spice_key(ingredient_name)
-            if not loaded_key:
-                missing_ingredients.append(ingredient_name)
-            else:
+        def _verify_worker():
+            if not self.controller.selected_is_seasoning:
+                spice_name = self.controller.selected_item
+                loaded_key = self.controller.get_loaded_spice_key(spice_name)
+                if not loaded_key:
+                    self.after(0, lambda: self._finish_verify(error=f"Missing Ingredient: {spice_name} is not loaded on the rack!"))
+                    return
                 d = self.controller.spices[loaded_key]
                 avail = self.controller.refresh_canister_weight(d["level"], d["location"])
-                if avail < needed:
-                    insufficient_ingredients.append(
-                        f"{loaded_key} (needs {needed:.1f}g, sensor reads {avail:.1f}g)"
-                    )
+                spice_backend.deactivate_hardware_slots()
+                if avail < target_grams:
+                    self.after(0, lambda: self._finish_verify(
+                        error=f"Insufficient {loaded_key}: Needs {target_grams:.1f}g, sensor reads {avail:.1f}g!"
+                    ))
+                    return
+                self.after(0, lambda: self._finish_verify(targets={loaded_key: target_grams}))
+                return
+
+            blend = self.controller.seasonings[self.controller.selected_item]
+            missing_ingredients = []
+            insufficient_ingredients = []
+            resolved_targets = {}
+
+            for ingredient_name, ratio in blend.items():
+                needed = target_grams * ratio
+                loaded_key = self.controller.get_loaded_spice_key(ingredient_name)
+                if not loaded_key:
+                    missing_ingredients.append(ingredient_name)
                 else:
-                    resolved_targets[loaded_key] = needed
+                    d = self.controller.spices[loaded_key]
+                    avail = self.controller.refresh_canister_weight(d["level"], d["location"])
+                    if avail < needed:
+                        insufficient_ingredients.append(
+                            f"{loaded_key} (needs {needed:.1f}g, sensor reads {avail:.1f}g)"
+                        )
+                    else:
+                        resolved_targets[loaded_key] = needed
 
-        spice_backend.deactivate_hardware_slots()
+            spice_backend.deactivate_hardware_slots()
 
-        if missing_ingredients:
-            self.error_lbl.config(
-                text=f"Cannot Dispense — Missing Ingredient(s): {', '.join(missing_ingredients)}"
-            )
+            if missing_ingredients:
+                self.after(0, lambda: self._finish_verify(
+                    error=f"Cannot Dispense — Missing Ingredient(s): {', '.join(missing_ingredients)}"
+                ))
+                return
+
+            if insufficient_ingredients:
+                self.after(0, lambda: self._finish_verify(
+                    error=f"Cannot Dispense — Insufficient Ingredient(s): {', '.join(insufficient_ingredients)}"
+                ))
+                return
+
+            self.after(0, lambda: self._finish_verify(targets=resolved_targets))
+
+        threading.Thread(target=_verify_worker, daemon=True).start()
+
+    def _finish_verify(self, targets=None, error=None):
+        self.verifying = False
+        self.dispense_btn.config(state="normal", text="DISPENSE")
+        if error:
+            self.error_lbl.config(text=error)
             return
-
-        if insufficient_ingredients:
-            self.error_lbl.config(
-                text=f"Cannot Dispense — Insufficient Ingredient(s): {', '.join(insufficient_ingredients)}"
-            )
-            return
-
-        self.controller.active_dispense_targets = resolved_targets
+        self.controller.active_dispense_targets = targets
         self.controller.show_frame("DispensingProgressView")
 
 
@@ -1650,7 +1766,7 @@ class DispensingProgressView(tk.Frame):
         """
         Runs the stepper motor continuously in its own high-priority loop while
         this worker thread polls the HX711 weight sensors in parallel without
-        pausing the motor between readings.
+        pausing the motor or blocking the Tkinter GUI.
         """
         use_base_cup = self.controller.is_sensor_calibrated("BASE") and spice_backend.HW_CONNECTED
 
@@ -1688,18 +1804,14 @@ class DispensingProgressView(tk.Frame):
             try:
                 while dispensed_g < target_g and not self.cancel_requested and not stepperMotor.is_stopped():
                     if spice_backend.HW_CONNECTED:
-                        # Read without resetting the flip-flop token on every sample!
                         cur_canister_g = self.controller.read_sensor_grams(
                             level=lvl, location=loc, readings=1, select_slot=False
                         )
-                        canister_loss = 0#max(0.0, start_canister_g - cur_canister_g)
+                        canister_loss = 0.0
 
-                        # if use_base_cup:
                         cur_base_g = self.controller.read_sensor_grams(is_base=True, readings=1)
                         cup_gain = max(0.0, cur_base_g - start_base_g)
                         dispensed_g = cup_gain if cup_gain > 0.05 else canister_loss
-                        # else:
-                        #     dispensed_g = canister_loss
 
                         data["weight"] = cur_canister_g
                     else:
@@ -1714,7 +1826,6 @@ class DispensingProgressView(tk.Frame):
                         lambda s=spice_name, d=dispensed_g, t=target_g, p=pct, l=lvl, c=loc: self._update_bar_ui(s, d, t, p, l, c)
                     )
             finally:
-                # Stop motor and rumble as soon as this spice reaches target_g
                 stepperMotor.stop_motor()
                 spice_backend.set_rumble(False)
 
@@ -1725,12 +1836,16 @@ class DispensingProgressView(tk.Frame):
             self.after(0, self.complete_dispense)
 
     def _update_header_ui(self, spice_name, dispensed_g, target_g, lvl, loc):
+        if self.cancel_requested:
+            return
         self.status_title.config(text=f"Dispensing {spice_name}: {dispensed_g:.1f}g / {target_g:.1f}g")
         self.hw_subtitle.config(
             text=f"Motor Running Smoothly | Level {lvl} Token | MUX Slot {loc} (Binary {loc-1:03b})"
         )
 
     def _update_bar_ui(self, spice_name, dispensed_g, target_g, pct, lvl, loc):
+        if self.cancel_requested:
+            return
         self._update_header_ui(spice_name, dispensed_g, target_g, lvl, loc)
         bar = self.get_bar_for_spice(spice_name)
         if bar:
@@ -1738,10 +1853,19 @@ class DispensingProgressView(tk.Frame):
             bar["label"].config(text=f"{spice_name}\nL{lvl} - Slot {loc}\n({dispensed_g:.1f} / {target_g:.1f}g)")
 
     def cancel_dispense(self):
+        if self.cancel_requested:
+            return
         self.cancel_requested = True
         self.cancel_btn.config(state="disabled", text="STOPPING MOTORS...")
-        spice_backend.stop_dispensing_hardware()
-        self.controller.save_config()
+
+        def _stop_worker():
+            spice_backend.stop_dispensing_hardware()
+            self.controller.save_config()
+            self.after(0, self._on_cancel_complete)
+
+        threading.Thread(target=_stop_worker, daemon=True).start()
+
+    def _on_cancel_complete(self):
         messagebox.showinfo("Cancelled", "Dispensing cancelled. Stepper and rumble motors stopped immediately.")
         self.controller.show_frame("HomeView")
 
@@ -1751,7 +1875,7 @@ class DispensingProgressView(tk.Frame):
         self.controller.show_frame("HomeView")
 
 
-# --- Dedicated Current Capacity View (Pulled from Sensors) ---
+# --- Dedicated Current Capacity View (Threaded Sensor Refresh) ---
 class CapacityView(tk.Frame):
     def __init__(self, parent, controller):
         super().__init__(parent, bg=BG_COLOR)
@@ -1762,7 +1886,8 @@ class CapacityView(tk.Frame):
         side.pack(side="left", fill="y", padx=5, pady=5)
         side.pack_propagate(False)
         create_nav_btn(side, "Home", lambda: controller.show_frame("HomeView")).pack(fill="x", pady=6, padx=5)
-        create_nav_btn(side, "Refresh Sensors", self.on_refresh_sensors, bg=ACCENT_COLOR).pack(fill="x", pady=6, padx=5)
+        self.refresh_btn = create_nav_btn(side, "Refresh Sensors", self.on_refresh_sensors, bg=ACCENT_COLOR)
+        self.refresh_btn.pack(fill="x", pady=6, padx=5)
         create_nav_btn(side, "Calibrate\nSensors", lambda: controller.show_frame("LoadCellDebugView"), bg="#37474F").pack(fill="x", pady=6, padx=5)
 
         self.container = tk.Frame(self, bg=BG_COLOR)
@@ -1787,11 +1912,14 @@ class CapacityView(tk.Frame):
             w.destroy()
         create_level_tabs(self.tab_holder, self.current_level, self.switch_level).pack()
 
+        self._render_rack()
+        self.controller.refresh_level_weights_async(level, on_complete=self._render_rack)
+
+    def _render_rack(self):
         for w in self.rack.winfo_children():
             w.destroy()
 
         for loc in range(1, SLOTS_PER_LEVEL + 1):
-            self.controller.refresh_canister_weight(self.current_level, loc)
             name, data = self.controller.get_spice_at(self.current_level, loc)
             empty = is_empty_name(name)
             s_key = slot_sensor_key(self.current_level, loc)
@@ -1824,12 +1952,15 @@ class CapacityView(tk.Frame):
             tk.Label(col, text=info_text, font=("Helvetica", 8), bg=CARD_COLOR, fg=TEXT_MUTED).pack()
             tk.Label(col, text=display_name, font=("Helvetica", 8, "bold"), bg=CARD_COLOR, fg=TEXT_COLOR, wraplength=62).pack(side="bottom")
 
-        spice_backend.deactivate_hardware_slots()
-
     def on_refresh_sensors(self):
-        self.controller.refresh_all_canister_weights()
-        self.controller.save_config()
-        self.switch_level(self.current_level)
+        self.refresh_btn.config(state="disabled", text="Polling...")
+        self.controller.refresh_all_canister_weights_async(
+            on_complete=lambda: (
+                self.controller.save_config(),
+                self.refresh_btn.config(state="normal", text="Refresh Sensors"),
+                self._render_rack()
+            )
+        )
 
 
 # --- Settings View ---
@@ -1854,8 +1985,9 @@ class SettingsView(tk.Frame):
         tk.Button(grid, text="Re-run Setup & Calibration Wizard\n(Main Cup + 3 Levels x 8 Slots)", font=FONT_BTN, bg=CARD_COLOR, fg=ACCENT_COLOR,
                   command=lambda: controller.show_frame("InitialSetupView")).grid(row=0, column=0, padx=8, pady=6, sticky="nsew")
 
-        tk.Button(grid, text="Refresh All Canister Weights\n(Pull Live from Sensors)", font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_COLOR,
-                  command=self.handle_refresh_weights).grid(row=0, column=1, padx=8, pady=6, sticky="nsew")
+        self.refresh_all_btn = tk.Button(grid, text="Refresh All Canister Weights\n(Pull Live from Sensors)", font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_COLOR,
+                                         command=self.handle_refresh_weights)
+        self.refresh_all_btn.grid(row=0, column=1, padx=8, pady=6, sticky="nsew")
 
         tk.Button(grid, text="Purge / Clean Motors\n(Spin 1 Rev)", font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_COLOR,
                   command=self.test_stepper_motor).grid(row=1, column=0, padx=8, pady=6, sticky="nsew")
@@ -1918,22 +2050,29 @@ class SettingsView(tk.Frame):
             )
 
     def handle_refresh_weights(self):
-        self.controller.refresh_all_canister_weights()
-        self.controller.save_config()
-        messagebox.showinfo("Sensors Polled", "All canister weights refreshed from calibrated sensors (uncalibrated sensors set to 0.0g).")
+        self.refresh_all_btn.config(state="disabled", text="Polling All Sensors...")
+        self.controller.refresh_all_canister_weights_async(
+            on_complete=lambda: (
+                self.controller.save_config(),
+                self.refresh_all_btn.config(state="normal", text="Refresh All Canister Weights\n(Pull Live from Sensors)"),
+                messagebox.showinfo("Sensors Polled", "All canister weights refreshed from calibrated sensors (uncalibrated sensors set to 0.0g).")
+            )
+        )
 
     def test_stepper_motor(self):
         messagebox.showinfo("Motor Test", "Spinning stepper motor smoothly for one revolution...")
         spice_backend.run_motor_test()
 
 
-# --- Load Cell Debug, Multi-Sensor Reader & Known-Weight Calibration View ---
+# --- Load Cell Debug, Multi-Sensor Reader & Known-Weight Calibration View (Threaded) ---
 class LoadCellDebugView(tk.Frame):
     def __init__(self, parent, controller):
         super().__init__(parent, bg=BG_COLOR)
         self.controller = controller
         self.update_job = None
-        self.last_raw_val = 0
+        self.polling_active = False
+        self.last_raw_val = 0.0
+        self.action_busy = False
 
         self.sensor_mode = "BASE"
         self.selected_level = 1
@@ -2032,7 +2171,7 @@ class LoadCellDebugView(tk.Frame):
         top_cal_row = tk.Frame(cal_card, bg=CARD_COLOR)
         top_cal_row.pack(fill="x", pady=2)
 
-        tk.Button(
+        self.tare_btn = tk.Button(
             top_cal_row,
             text="1. Zero / Tare (Empty)",
             font=FONT_BTN,
@@ -2043,7 +2182,8 @@ class LoadCellDebugView(tk.Frame):
             padx=10,
             pady=5,
             command=self.tare_current_sensor
-        ).pack(side="left", padx=(0, 10))
+        )
+        self.tare_btn.pack(side="left", padx=(0, 10))
 
         tk.Label(top_cal_row, text="Known Weight (g):", font=FONT_BODY, bg=CARD_COLOR, fg=TEXT_COLOR).pack(side="left", padx=3)
 
@@ -2057,7 +2197,7 @@ class LoadCellDebugView(tk.Frame):
             command=lambda: VirtualKeyboard(self, self.known_weight_var, "Enter Known Weight (g)")
         ).pack(side="left", padx=3)
 
-        tk.Button(
+        self.cal_btn = tk.Button(
             top_cal_row,
             text="2. Calibrate Known Weight",
             font=FONT_BTN,
@@ -2068,7 +2208,8 @@ class LoadCellDebugView(tk.Frame):
             padx=10,
             pady=5,
             command=self.calibrate_with_known_weight
-        ).pack(side="right", padx=3)
+        )
+        self.cal_btn.pack(side="right", padx=3)
 
     def get_active_sensor_key(self):
         if self.sensor_mode == "BASE":
@@ -2084,14 +2225,26 @@ class LoadCellDebugView(tk.Frame):
 
     def on_show(self):
         self.set_sensor_mode(self.sensor_mode)
-        self.update_sensor()
+        if not self.polling_active:
+            self.polling_active = True
+            threading.Thread(target=self._debug_poll_worker, daemon=True).start()
+        self.update_sensor_ui()
+
+    def _debug_poll_worker(self):
+        """Background thread that continuously polls the selected HX711 pin."""
+        while self.polling_active:
+            if not self.action_busy:
+                dt_pin = self.get_active_dt_pin()
+                self.last_raw_val = spice_backend.get_average(readings=2, dt_pin=dt_pin)
+            time.sleep(0.12)
 
     def set_sensor_mode(self, mode):
         self.sensor_mode = mode
         if mode == "BASE":
-            spice_backend.deactivate_hardware_slots()
+            threading.Thread(target=spice_backend.deactivate_hardware_slots, daemon=True).start()
         else:
-            spice_backend.select_hardware_slot(self.selected_level, self.selected_slot)
+            lvl, slot = self.selected_level, self.selected_slot
+            threading.Thread(target=spice_backend.select_hardware_slot, args=(lvl, slot), daemon=True).start()
         self.refresh_controls_ui()
 
     def select_canister(self, level, slot):
@@ -2099,7 +2252,7 @@ class LoadCellDebugView(tk.Frame):
         self.selected_slot = slot
         if self.sensor_mode != "MUX":
             self.sensor_mode = "MUX"
-        spice_backend.select_hardware_slot(self.selected_level, self.selected_slot)
+        threading.Thread(target=spice_backend.select_hardware_slot, args=(level, slot), daemon=True).start()
         self.refresh_controls_ui()
 
     def refresh_controls_ui(self):
@@ -2138,10 +2291,23 @@ class LoadCellDebugView(tk.Frame):
             )
 
     def tare_current_sensor(self):
+        if self.action_busy:
+            return
+        self.action_busy = True
+        self.tare_btn.config(state="disabled", text="Zeroing...")
         sensor_key = self.get_active_sensor_key()
         dt_pin = self.get_active_dt_pin()
-        raw_zero = spice_backend.get_average(readings=4, dt_pin=dt_pin)
 
+        def _worker():
+            raw_zero = spice_backend.get_average(readings=4, dt_pin=dt_pin)
+            self.last_raw_val = raw_zero
+            self.after(0, lambda: self._finish_tare(sensor_key, raw_zero))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _finish_tare(self, sensor_key, raw_zero):
+        self.action_busy = False
+        self.tare_btn.config(state="normal", text="1. Zero / Tare (Empty)")
         cal = self.controller.get_sensor_calibration(sensor_key)
         cal["offset"] = float(raw_zero)
         self.controller.save_config()
@@ -2152,6 +2318,8 @@ class LoadCellDebugView(tk.Frame):
         )
 
     def calibrate_with_known_weight(self):
+        if self.action_busy:
+            return
         raw_str = self.known_weight_var.get().strip()
         try:
             known_grams = float(raw_str)
@@ -2161,12 +2329,23 @@ class LoadCellDebugView(tk.Frame):
             messagebox.showwarning("Invalid Weight", "Please enter a positive number for the known weight in grams (e.g., 64.1).")
             return
 
+        self.action_busy = True
+        self.cal_btn.config(state="disabled", text="Calibrating...")
         sensor_key = self.get_active_sensor_key()
         dt_pin = self.get_active_dt_pin()
+
+        def _worker():
+            raw_loaded = spice_backend.get_average(readings=4, dt_pin=dt_pin)
+            self.last_raw_val = raw_loaded
+            self.after(0, lambda: self._finish_calibrate(sensor_key, known_grams, raw_loaded))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _finish_calibrate(self, sensor_key, known_grams, raw_loaded):
+        self.action_busy = False
+        self.cal_btn.config(state="normal", text="2. Calibrate Known Weight")
         cal = self.controller.get_sensor_calibration(sensor_key)
         offset = cal.get("offset", 0.0)
-
-        raw_loaded = spice_backend.get_average(readings=4, dt_pin=dt_pin)
         delta = raw_loaded - offset
 
         if abs(delta) < 1e-3:
@@ -2207,18 +2386,18 @@ class LoadCellDebugView(tk.Frame):
         )
 
     def go_back(self):
+        self.polling_active = False
         if self.update_job:
             self.after_cancel(self.update_job)
             self.update_job = None
-        spice_backend.deactivate_hardware_slots()
+        threading.Thread(target=spice_backend.deactivate_hardware_slots, daemon=True).start()
         self.controller.show_frame("SettingsView")
 
-    def update_sensor(self):
-        dt_pin = self.get_active_dt_pin()
+    def update_sensor_ui(self):
+        if not self.polling_active:
+            return
         sensor_key = self.get_active_sensor_key()
-
-        raw_val = spice_backend.get_average(readings=2, dt_pin=dt_pin)
-        self.last_raw_val = raw_val
+        raw_val = self.last_raw_val
 
         cal = self.controller.get_sensor_calibration(sensor_key)
         offset = cal.get("offset", 0.0)
@@ -2242,7 +2421,7 @@ class LoadCellDebugView(tk.Frame):
         fill_w = w * pct
         self.canvas.create_rectangle(0, 0, fill_w, h, fill=ACCENT_COLOR, outline="")
 
-        self.update_job = self.after(200, self.update_sensor)
+        self.update_job = self.after(150, self.update_sensor_ui)
 
 
 def on_closing_app():
