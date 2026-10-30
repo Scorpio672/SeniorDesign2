@@ -20,22 +20,42 @@ lgpio.gpio_claim_output(h, SCK_PIN)
 lgpio.gpio_write(h, SCK_PIN, 0)
 
 def read_hx711():
-    """Reads 24 bits of data from the HX711."""
-    # Wait for the HX711 to become ready (DT goes low)
+    # Wait for the HX711 to become ready
     while lgpio.gpio_read(h, DT_PIN) == 1:
         time.sleep(0.001)
 
     count = 0
-    # Pulse the clock 24 times to retrieve the 24-bit data
     for _ in range(24):
+        # Pulse HIGH then immediately LOW to beat OS preemptions
         lgpio.gpio_write(h, SCK_PIN, 1)
-        count = count << 1
+        #time.sleep(0.0000001)
+        i = 0
+        while i < 10:
+            i = i + 1
+        lgpio.gpio_write(h, SCK_PIN, 0)
+        time.sleep(0.001)
         
-        # Read the data line while the clock is high
+        # Math and reading happen safely while SCK is LOW (no timeout risk)
+        count = count << 1
         if lgpio.gpio_read(h, DT_PIN) == 1:
             count += 1
-            
-        lgpio.gpio_write(h, SCK_PIN, 0)
+
+    # Send one extra clock pulse to set the gain to 128
+    time.sleep(0.001)
+    lgpio.gpio_write(h, SCK_PIN, 1)
+    time.sleep(0.00001)
+    lgpio.gpio_write(h, SCK_PIN, 0)
+    time.sleep(0.001)
+
+    # Convert the 24-bit 2's complement number
+    if count & 0x800000:
+        count -= 0x1000000
+
+    # Filter out obvious OS preemption failures (e.g., all 1s reads as -1)
+    if count in (-1, 0, 8388607):
+        return None 
+
+    return count
 
     # Send one extra clock pulse to set the gain to 128 for the next reading
     lgpio.gpio_write(h, SCK_PIN, 1)

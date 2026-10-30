@@ -181,6 +181,9 @@ def read_hx711(dt_pin=BASE_DT_PIN):
             # Pulse HIGH
             lgpio.gpio_write(h, SCK_PIN, 1)
             # time.sleep(0.000001)
+            i = 0
+            while i < 10:
+                i = i + 1
             
             # Read Data while SCK is HIGH
             count = count << 1
