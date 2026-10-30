@@ -56,32 +56,66 @@ def slot_sensor_key(level, location):
     return f"L{level}_S{location}"
 
 
-class VirtualKeyboard(tk.Toplevel):
+class VirtualKeyboard(tk.Frame):
     def __init__(self, parent, target_var, title="Enter Text"):
-        super().__init__(parent)
+        # Attach directly to the root Tk window so it overlays the 800x480 screen
+        root = parent.winfo_toplevel()
+        super().__init__(root, bg="#000000")
+        self.parent = parent
         self.target_var = target_var
-        self.title(title)
-        self.geometry("780x260+10+210")
-        self.configure(bg=CARD_COLOR)
-        self.transient(parent)
-        self.grab_set()
+
+        # Pause background sensor polling on the active view while typing
+        self.was_polling = False
+        if hasattr(parent, "polling_active") and parent.polling_active:
+            self.was_polling = True
+            parent.polling_active = False
+
+        # Cover the entire 800x480 window as a modal backdrop
+        self.place(x=0, y=0, relwidth=1.0, relheight=1.0)
+        self.tkraise()
+
+        # Top preview bar showing the title and live text being typed
+        top_bar = tk.Frame(self, bg="#1A1A1A", padx=12, pady=10)
+        top_bar.pack(fill="x", padx=10, pady=(15, 5))
+
+        tk.Label(
+            top_bar, text=f"{title}:", font=FONT_SUBHEADER, bg="#1A1A1A", fg=ACCENT_COLOR
+        ).pack(side="left", padx=(0, 10))
+
+        self.preview_lbl = tk.Label(
+            top_bar, textvariable=self.target_var, font=FONT_HEADER,
+            bg="#2A2A2A", fg="white", anchor="w", padx=10, pady=6, relief="sunken"
+        )
+        self.preview_lbl.pack(side="left", fill="x", expand=True, padx=5)
+
+        tk.Button(
+            top_bar, text="Clear", font=FONT_BTN, bg=ALERT_COLOR, fg="white",
+            relief="flat", width=7, command=lambda: self.target_var.set("")
+        ).pack(side="right", padx=5)
+
+        # Keyboard container at the bottom half of the screen
+        kb_frame = tk.Frame(self, bg=CARD_COLOR, bd=2, relief="ridge", padx=6, pady=6)
+        kb_frame.pack(fill="both", expand=True, padx=10, pady=(5, 10))
 
         keys = [
-            ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '.', 'Back'],
+            ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', 'Back'],
             ['Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P'],
             ['A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L'],
             ['Z', 'X', 'C', 'V', 'B', 'N', 'M', 'Space', 'Done']
         ]
 
         for row in keys:
-            f = tk.Frame(self, bg=CARD_COLOR)
-            f.pack(expand=True, fill="both", padx=5, pady=2)
+            f = tk.Frame(kb_frame, bg=CARD_COLOR)
+            f.pack(expand=True, fill="both", padx=4, pady=2)
             for k in row:
                 btn_width = 7 if k in ['Back', 'Space', 'Done'] else 4
-                cmd = lambda val=k: self.press(val)
-                tk.Button(f, text=k, font=("Helvetica", 12, "bold"), bg="#333", fg="white",
-                          activebackground=ACCENT_COLOR, relief="flat", width=btn_width,
-                          command=cmd).pack(side="left", expand=True, fill="both", padx=2)
+                btn_bg = SUCCESS_COLOR if k == 'Done' else ("#455A64" if k in ['Back', 'Space'] else "#333333")
+                tk.Button(
+                    f, text=k, font=("Helvetica", 12, "bold"), bg=btn_bg, fg="white",
+                    activebackground=ACCENT_COLOR, activeforeground="white",
+                    relief="flat", width=btn_width,
+                    command=lambda val=k: self.press(val)
+                ).pack(side="left", expand=True, fill="both", padx=2)
 
     def press(self, key):
         cur = self.target_var.get()
@@ -90,9 +124,23 @@ class VirtualKeyboard(tk.Toplevel):
         elif key == 'Space':
             self.target_var.set(cur + " ")
         elif key == 'Done':
-            self.destroy()
+            self.close_kb()
         else:
             self.target_var.set(cur + key)
+
+    def close_kb(self):
+        # Resume sensor polling if it was active before opening the keyboard
+        if self.was_polling:
+            self.parent.polling_active = True
+            if hasattr(self.parent, "_sensor_poll_worker"):
+                threading.Thread(target=self.parent._sensor_poll_worker, daemon=True).start()
+                self.parent.update_ui_from_latest()
+            elif hasattr(self.parent, "_debug_poll_worker"):
+                threading.Thread(target=self.parent._debug_poll_worker, daemon=True).start()
+                self.parent.update_sensor_ui()
+
+        self.place_forget()
+        self.destroy()
 
 
 class SpiceApp(tk.Tk):
@@ -833,11 +881,12 @@ class InitialSetupView(tk.Frame):
         if self.action_busy:
             return
         try:
-            known_g = float(self.known_weight_var.get().strip())
+            known_g = float(int(round(float(self.known_weight_var.get().strip()))))
             if known_g <= 0:
                 raise ValueError
+            self.known_weight_var.set(str(int(known_g)))
         except ValueError:
-            messagebox.showwarning("Invalid Weight", "Enter a positive known weight in grams (e.g., 64.1).")
+            messagebox.showwarning("Invalid Weight", "Enter a positive weight to the nearest whole gram (e.g., 64).")
             return
 
         self.action_busy = True
@@ -2077,7 +2126,7 @@ class LoadCellDebugView(tk.Frame):
         self.sensor_mode = "BASE"
         self.selected_level = 1
         self.selected_slot = 1
-        self.known_weight_var = tk.StringVar(value="64.1")
+        self.known_weight_var = tk.StringVar(value="64")
 
         side = tk.Frame(self, bg=CARD_COLOR, width=150)
         side.pack(side="left", fill="y", padx=5, pady=5)
@@ -2185,16 +2234,18 @@ class LoadCellDebugView(tk.Frame):
         )
         self.tare_btn.pack(side="left", padx=(0, 10))
 
-        tk.Label(top_cal_row, text="Known Weight (g):", font=FONT_BODY, bg=CARD_COLOR, fg=TEXT_COLOR).pack(side="left", padx=3)
+        tk.Label(
+            top_cal_row, text="Weight (nearest whole g):", font=FONT_BODY, bg=CARD_COLOR, fg=TEXT_COLOR
+        ).pack(side="left", padx=3)
 
         tk.Entry(
             top_cal_row, textvariable=self.known_weight_var, font=FONT_SUBHEADER,
-            bg="#2A2A2A", fg="white", insertbackground="white", width=7
+            bg="#2A2A2A", fg="white", insertbackground="white", width=6
         ).pack(side="left", padx=3)
 
         tk.Button(
             top_cal_row, text="KB", font=FONT_BTN, bg="#444", fg="white", relief="flat", width=3,
-            command=lambda: VirtualKeyboard(self, self.known_weight_var, "Enter Known Weight (g)")
+            command=lambda: VirtualKeyboard(self, self.known_weight_var, "Enter Weight (Nearest Whole Gram)")
         ).pack(side="left", padx=3)
 
         self.cal_btn = tk.Button(
@@ -2322,11 +2373,15 @@ class LoadCellDebugView(tk.Frame):
             return
         raw_str = self.known_weight_var.get().strip()
         try:
-            known_grams = float(raw_str)
+            known_grams = float(int(round(float(raw_str))))
             if known_grams <= 0:
                 raise ValueError
+            self.known_weight_var.set(str(int(known_grams)))
         except ValueError:
-            messagebox.showwarning("Invalid Weight", "Please enter a positive number for the known weight in grams (e.g., 64.1).")
+            messagebox.showwarning(
+                "Invalid Weight",
+                "Please enter a positive weight to the nearest whole gram (e.g., 64)."
+            )
             return
 
         self.action_busy = True
@@ -2357,7 +2412,10 @@ class LoadCellDebugView(tk.Frame):
                     if spice_name and not is_empty_name(spice_name):
                         self.controller.spices[spice_name]["weight"] = round(known_grams, 2)
                 self.controller.save_config()
-                messagebox.showinfo("Simulated Calibration", f"[Simulation Mode] Calibrated '{sensor_key}' to {known_grams:.1f}g.")
+                messagebox.showinfo(
+                    "Simulated Calibration",
+                    f"[Simulation Mode] Calibrated '{sensor_key}' to {int(known_grams)}g."
+                )
                 return
 
             messagebox.showwarning(
@@ -2379,7 +2437,7 @@ class LoadCellDebugView(tk.Frame):
         self.controller.save_config()
         messagebox.showinfo(
             "Calibration Saved",
-            f"Sensor '{sensor_key}' calibrated to {known_grams:.1f}g!\n\n"
+            f"Sensor '{sensor_key}' calibrated to {int(known_grams)}g!\n\n"
             f"Zero Offset: {offset:,.0f}\n"
             f"Loaded Reading: {raw_loaded:,.0f}\n"
             f"Scale Factor: {new_scale:,.2f} counts/g"
@@ -2422,7 +2480,6 @@ class LoadCellDebugView(tk.Frame):
         self.canvas.create_rectangle(0, 0, fill_w, h, fill=ACCENT_COLOR, outline="")
 
         self.update_job = self.after(150, self.update_sensor_ui)
-
 
 def on_closing_app():
     spice_backend.cleanup_gpio()
