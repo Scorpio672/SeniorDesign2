@@ -21,7 +21,7 @@ CONFIG_FILE = "spice_config.json"
 # --- Hardware Setup (Raspberry Pi 5 RP1 Chip) ---
 MUX_DT_PIN = 26   # GPIO 26 (Physical 37) - Canister MUX HX711 Data
 BASE_DT_PIN = 14  # GPIO 14 (Physical 8)  - Main Cup HX711 Data
-SCK_PIN = 17       # GPIO 17  (Physical 11)  - Shared HX711 Clock
+SCK_PIN = 17      # GPIO 17 (Physical 11) - Shared HX711 Clock
 
 # Level Shift Register / Flip-Flop Pins
 TOKEN = 18        # GPIO 18 (Physical 12)
@@ -30,12 +30,9 @@ CNT_RST = 24      # GPIO 24 (Physical 18)
 
 # 1-of-8 MUX Selector Pins & Agitator/Rumble
 MUX_B0 = 25       # GPIO 25 (Physical 22) - LSB
-MUX_B1 = 1        # GPIO 1  (Physical 28 / ID_SC)
+MUX_B1 = 1        # GPIO 1  (Physical 28)
 MUX_B2 = 6        # GPIO 6  (Physical 31) - MSB
 RUMBLE = 21       # GPIO 21 (Physical 40)
-
-INPUT_PINS = [MUX_DT_PIN, BASE_DT_PIN]
-OUTPUT_PINS = [SCK_PIN, TOKEN, PULSE, CNT_RST, MUX_B0, MUX_B1, MUX_B2, RUMBLE]
 
 HW_CONNECTED = False
 RUMBLE_STATE = False
@@ -49,10 +46,20 @@ def init_hardware():
         if not LGPIO_AVAILABLE:
             raise ImportError("lgpio module not found")
         h = lgpio.gpiochip_open(4)
-        for pin in INPUT_PINS:
-            lgpio.gpio_claim_input(h, pin)
-        for pin in OUTPUT_PINS:
-            lgpio.gpio_claim_output(h, pin, 0)
+        
+        # Explicitly claim input pins
+        lgpio.gpio_claim_input(h, MUX_DT_PIN)
+        lgpio.gpio_claim_input(h, BASE_DT_PIN)
+
+        # Explicitly claim output pins and set initial state to LOW (0)
+        lgpio.gpio_claim_output(h, SCK_PIN, 0)
+        lgpio.gpio_claim_output(h, TOKEN, 0)
+        lgpio.gpio_claim_output(h, PULSE, 0)
+        lgpio.gpio_claim_output(h, CNT_RST, 0)
+        lgpio.gpio_claim_output(h, MUX_B0, 0)
+        lgpio.gpio_claim_output(h, MUX_B1, 0)
+        lgpio.gpio_claim_output(h, MUX_B2, 0)
+        lgpio.gpio_claim_output(h, RUMBLE, 0)
 
         # Share the open gpiochip4 handle with stepperMotor so both modules
         # use lgpio cleanly without gpiozero pin-driver conflicts
@@ -160,24 +167,36 @@ def read_hx711(dt_pin=BASE_DT_PIN):
     if not HW_CONNECTED:
         return 0
 
-    timeout = time.time() + 0.15
+    # timeout = time.time() + 0.15
+    # Wait for the HX711 to pull the data line LOW (ready state)
     while lgpio.gpio_read(h, dt_pin) == 1:
-        if time.time() > timeout:
-            return 0
+        # if time.time() > timeout:
+        #     return 0
         time.sleep(0.001)
 
+    # time.sleep(0.0000001)
     count = 0
     with _gpio_lock:
         for _ in range(24):
+            # Pulse HIGH
             lgpio.gpio_write(h, SCK_PIN, 1)
+            # time.sleep(0.000001)
+            
+            # Read Data while SCK is HIGH
             count = count << 1
             if lgpio.gpio_read(h, dt_pin) == 1:
                 count += 1
+                
+            # Pulse LOW
             lgpio.gpio_write(h, SCK_PIN, 0)
+            # time.sleep(0.000001)
 
-        # 25th pulse for 128 gain
-        lgpio.gpio_write(h, SCK_PIN, 1)
-        lgpio.gpio_write(h, SCK_PIN, 0)
+    # 25th pulse for 128 gain (Channel A)
+    lgpio.gpio_write(h, SCK_PIN, 1)
+    # Dummy operation to create a tiny natural delay before pulling LOW
+    # _ = 1 + 1 
+    # time.sleep(0.0000001)
+    lgpio.gpio_write(h, SCK_PIN, 0)
 
     # Convert 2's complement
     if count & 0x800000:
@@ -230,10 +249,21 @@ def cleanup_gpio():
         try:
             deactivate_hardware_slots()
             close_motor_gpio()
-            for pin in INPUT_PINS:
-                lgpio.gpio_free(h, pin)
-            for pin in OUTPUT_PINS:
-                lgpio.gpio_free(h, pin)
+            
+            # Explicitly free input pins
+            lgpio.gpio_free(h, MUX_DT_PIN)
+            lgpio.gpio_free(h, BASE_DT_PIN)
+
+            # Explicitly free output pins
+            lgpio.gpio_free(h, SCK_PIN)
+            lgpio.gpio_free(h, TOKEN)
+            lgpio.gpio_free(h, PULSE)
+            lgpio.gpio_free(h, CNT_RST)
+            lgpio.gpio_free(h, MUX_B0)
+            lgpio.gpio_free(h, MUX_B1)
+            lgpio.gpio_free(h, MUX_B2)
+            lgpio.gpio_free(h, RUMBLE)
+            
             lgpio.gpiochip_close(h)
         except Exception as e:
             print(f"Error during GPIO cleanup: {e}")

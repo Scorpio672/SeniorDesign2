@@ -2,8 +2,8 @@ import lgpio
 import time
 
 # Hardware pin configuration
-DT_PIN = 2   # GPIO 2 (Physical Pin 3)
-SCK_PIN = 3  # GPIO 3 (Physical Pin 5)
+DT_PIN = 14   # GPIO 14 (Physical Pin 08)
+SCK_PIN = 17  # GPIO 17 (Physical Pin 11)
 
 # Open the GPIO chip. On Raspberry Pi 5, the main header pins are on chip 4 (the RP1)
 try:
