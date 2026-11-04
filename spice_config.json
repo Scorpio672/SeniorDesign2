@@ -1,46 +1,46 @@
 {
     "spices": [
         {
-            "name": "Chili Powder",
-            "level": 1,
-            "location": 1,
-            "weight": 96.44
-        },
-        {
             "name": "Cumin",
             "level": 1,
+            "location": 1,
+            "weight": 0.0
+        },
+        {
+            "name": "Chili Powder",
+            "level": 1,
             "location": 2,
-            "weight": 98.5
+            "weight": 0.0
         },
         {
             "name": "Garlic Powder",
             "level": 1,
             "location": 3,
-            "weight": 99.0
+            "weight": 0.0
         },
         {
             "name": "Oregano",
             "level": 1,
             "location": 4,
-            "weight": 99.5
+            "weight": 0.0
         },
         {
             "name": "Basil",
             "level": 1,
             "location": 5,
-            "weight": 98.44
+            "weight": 0.0
         },
         {
             "name": "Black Pepper",
             "level": 1,
             "location": 6,
-            "weight": 100.0
+            "weight": 0.0
         },
         {
             "name": "Turmeric",
             "level": 1,
             "location": 7,
-            "weight": 100.0
+            "weight": 0.0
         },
         {
             "name": "EMPTY",
@@ -76,7 +76,7 @@
             "name": "Salt",
             "level": 2,
             "location": 5,
-            "weight": 98.12
+            "weight": 0.0
         },
         {
             "name": "EMPTY",
@@ -168,6 +168,133 @@
             "Basil": 0.3125,
             "Chili Powder": 0.3125,
             "Salt": 0.375
+        }
+    },
+    "calibrations": {
+        "BASE": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L1_S1": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L1_S2": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L1_S3": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L1_S4": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L1_S5": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L1_S6": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L1_S7": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L1_S8": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L2_S1": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L2_S2": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L2_S3": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L2_S4": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L2_S5": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L2_S6": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L2_S7": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L2_S8": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L3_S1": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L3_S2": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L3_S3": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L3_S4": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L3_S5": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L3_S6": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L3_S7": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L3_S8": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
         }
     }
 }

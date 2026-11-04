@@ -162,10 +162,68 @@ def stop_dispensing_hardware():
     deactivate_hardware_slots()
 
 
-def read_hx711(dt_pin=BASE_DT_PIN, timeout=0.12):
+def reset_hx711_bus():
+    """
+    Pulses SCK_PIN HIGH for 100 microseconds then pulls it LOW to reset and
+    wake all HX711 chips on the shared clock bus so DOUT goes LOW (ready).
+    Must be called while holding _gpio_lock.
+    """
+    lgpio.gpio_write(h, SCK_PIN, 1)
+    time.sleep(0.0001)  # >60us triggers HX711 internal power-down reset
+    lgpio.gpio_write(h, SCK_PIN, 0)
+
+
+def select_hardware_slot(level, location):
+    """
+    Activates the specified level (1..3) via the token shift-register flip-flops
+    and selects the canister location (1..8) via the 3-bit MUX selector pins.
+    """
+    mux_val = max(0, min(7, location - 1))
+    b0 = (mux_val >> 0) & 1
+    b1 = (mux_val >> 1) & 1
+    b2 = (mux_val >> 2) & 1
+
+    if not HW_CONNECTED:
+        return
+
+    with _hx711_lock:
+        # 1. Clear flip-flops so no level is enabled while switching
+        reset_level_shift_register()
+
+        with _gpio_lock:
+            # 2. Set MUX selector lines for location (0-7)
+            lgpio.gpio_write(h, MUX_B0, b0)
+            lgpio.gpio_write(h, MUX_B1, b1)
+            lgpio.gpio_write(h, MUX_B2, b2)
+
+            # 3. Pass TOKEN into Level 1 on the first rising edge of PULSE
+            lgpio.gpio_write(h, TOKEN, 1)
+            time.sleep(0.001)
+            lgpio.gpio_write(h, PULSE, 1)
+            time.sleep(0.001)
+            lgpio.gpio_write(h, PULSE, 0)
+            time.sleep(0.001)
+
+            # Pull TOKEN low so subsequent pulses shift the single high bit upward
+            lgpio.gpio_write(h, TOKEN, 0)
+            time.sleep(0.001)
+
+            # 4. Shift token up to target level (Level 2 = 1 extra pulse, Level 3 = 2 extra pulses)
+            for _ in range(level - 1):
+                lgpio.gpio_write(h, PULSE, 1)
+                time.sleep(0.001)
+                lgpio.gpio_write(h, PULSE, 0)
+                time.sleep(0.001)
+
+            # 5. Reset shared SCK bus so the newly routed HX711 wakes cleanly
+            reset_hx711_bus()
+
+
+def read_hx711(dt_pin=BASE_DT_PIN, timeout=0.5):
     """
     Reads 24 bits of data from the specified HX711 data pin (MUX_DT_PIN or BASE_DT_PIN)
-    using the shared SCK_PIN. Uses a timeout so disconnected sensors never freeze threads.
+    using the shared SCK_PIN. Uses a 0.5s timeout (needed for 10 SPS settling) and
+    resets the SCK bus if DT is stuck HIGH so SCK continues pulsing cleanly.
     """
     if not HW_CONNECTED:
         return 0
@@ -175,6 +233,9 @@ def read_hx711(dt_pin=BASE_DT_PIN, timeout=0.12):
         # Wait for the HX711 to pull the data line LOW (ready state)
         while lgpio.gpio_read(h, dt_pin) == 1:
             if time.perf_counter() > deadline:
+                # If DT is stuck HIGH (desynced or asleep), reset SCK bus once
+                with _gpio_lock:
+                    reset_hx711_bus()
                 return 0
             time.sleep(0.001)
 
@@ -194,6 +255,9 @@ def read_hx711(dt_pin=BASE_DT_PIN, timeout=0.12):
 
                 # Pulse LOW
                 lgpio.gpio_write(h, SCK_PIN, 0)
+                i = 0
+                while i < 10:
+                    i += 1
 
             # 25th pulse for 128 gain (Channel A)
             lgpio.gpio_write(h, SCK_PIN, 1)
