@@ -181,6 +181,89 @@ class VirtualKeyboard(tk.Frame):
         self.place_forget()
         self.destroy()
 
+class CommonSpicePicker(tk.Frame):
+    """Touch-friendly modal overlay for selecting from COMMON_SPICES on 800x480 screens."""
+    def __init__(self, parent, target_var, title="Select Common Spice"):
+        root = parent.winfo_toplevel()
+        super().__init__(root, bg="#000000")
+        self.parent = parent
+        self.target_var = target_var
+
+        # Pause background sensor polling while modal is open
+        self.was_polling = False
+        if hasattr(parent, "polling_active") and parent.polling_active:
+            self.was_polling = True
+            parent.polling_active = False
+
+        self.place(x=0, y=0, relwidth=1.0, relheight=1.0)
+        self.tkraise()
+
+        top_bar = tk.Frame(self, bg="#1A1A1A", padx=12, pady=8)
+        top_bar.pack(fill="x", padx=10, pady=(10, 4))
+
+        tk.Label(
+            top_bar, text=title, font=FONT_SUBHEADER, bg="#1A1A1A", fg=ACCENT_COLOR
+        ).pack(side="left")
+
+        tk.Button(
+            top_bar, text="Cancel", font=FONT_BTN, bg=ALERT_COLOR, fg="white",
+            relief="flat", width=8, command=self.close_picker
+        ).pack(side="right")
+
+        # Scrollable grid container for touch selection
+        body = tk.Frame(self, bg=CARD_COLOR, bd=2, relief="ridge")
+        body.pack(fill="both", expand=True, padx=10, pady=(2, 10))
+
+        self.canvas = tk.Canvas(body, bg=CARD_COLOR, highlightthickness=0)
+        scrollbar = tk.Scrollbar(body, orient="vertical", command=self.canvas.yview, width=28)
+        self.grid_frame = tk.Frame(self.canvas, bg=CARD_COLOR, padx=6, pady=6)
+
+        self.grid_frame.bind(
+            "<Configure>",
+            lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+        )
+        self.canvas_win = self.canvas.create_window((0, 0), window=self.grid_frame, anchor="nw")
+        self.canvas.bind(
+            "<Configure>",
+            lambda e: self.canvas.itemconfig(self.canvas_win, width=e.width)
+        )
+        self.canvas.configure(yscrollcommand=scrollbar.set)
+
+        self.canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+
+        cols = 3
+        for idx, spice in enumerate(COMMON_SPICES):
+            r = idx // cols
+            c = idx % cols
+            btn = tk.Button(
+                self.grid_frame, text=spice, font=FONT_BTN,
+                bg="#2C2C2C", fg="white",
+                activebackground=ACCENT_COLOR, activeforeground="white",
+                relief="flat", pady=10, wraplength=210,
+                command=lambda s=spice: self.select_spice(s)
+            )
+            btn.grid(row=r, column=c, padx=4, pady=4, sticky="nsew")
+
+        for c in range(cols):
+            self.grid_frame.grid_columnconfigure(c, weight=1)
+
+    def select_spice(self, spice):
+        self.target_var.set(spice)
+        self.close_picker()
+
+    def close_picker(self):
+        if self.was_polling:
+            self.parent.polling_active = True
+            if hasattr(self.parent, "_sensor_poll_worker"):
+                threading.Thread(target=self.parent._sensor_poll_worker, daemon=True).start()
+                self.parent.update_ui_from_latest()
+            elif hasattr(self.parent, "_debug_poll_worker"):
+                threading.Thread(target=self.parent._debug_poll_worker, daemon=True).start()
+                self.parent.update_sensor_ui()
+
+        self.place_forget()
+        self.destroy()
 
 class SpiceApp(tk.Tk):
     def __init__(self):
@@ -666,7 +749,6 @@ class InitialSetupView(tk.Frame):
         self.route_dirty = True
 
         self.spice_name_var = tk.StringVar(value="")
-        self.common_spice_var = tk.StringVar(value="Common Spices ▼")
         self.known_weight_var = tk.StringVar(value="64")
 
         # Top Header & Mode/Level Selector
@@ -698,36 +780,36 @@ class InitialSetupView(tk.Frame):
         self.slot_title_lbl = tk.Label(self.card, text="", font=FONT_SUBHEADER, bg=CARD_COLOR, fg=TEXT_COLOR)
         self.slot_title_lbl.pack(anchor="w", pady=(0, 4))
 
-        # Step A: Spice Name, Common Spices Dropdown, or Mark Empty
+        # Step A: Spice Name, Common Spices Button, or Mark Empty
         self.name_row = tk.Frame(self.card, bg=CARD_COLOR)
         self.name_row.pack(fill="x", pady=4)
 
-        self.name_lbl = tk.Label(self.name_row, text="Spice Name:", font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_COLOR, width=11, anchor="w")
+        self.name_lbl = tk.Label(self.name_row, text="Spice Name:", font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_COLOR, width=10, anchor="w")
         self.name_lbl.pack(side="left")
-        self.name_entry = tk.Entry(self.name_row, textvariable=self.spice_name_var, font=FONT_SUBHEADER, bg="#2A2A2A", fg="white",
-                                   insertbackground="white", width=14)
+        self.name_entry = tk.Entry(
+            self.name_row, textvariable=self.spice_name_var, font=FONT_SUBHEADER,
+            bg="#2A2A2A", fg="white", insertbackground="white", width=14
+        )
         self.name_entry.pack(side="left", padx=4, fill="x", expand=True)
 
-        self.common_dropdown = tk.OptionMenu(
-            self.name_row, self.common_spice_var, *COMMON_SPICES,
-            command=self.on_common_spice_selected
-        )
-        self.common_dropdown.config(
-            font=FONT_BTN, bg="#333333", fg="white",
-            activebackground=ACCENT_COLOR, activeforeground="white",
-            highlightthickness=0, relief="flat", width=15
-        )
-        self.common_dropdown["menu"].config(
-            font=FONT_BODY, bg="#2A2A2A", fg="white",
-            activebackground=ACCENT_COLOR, activeforeground="white"
+        self.common_dropdown = tk.Button(
+            self.name_row, text="Common Spices ▼", font=FONT_BTN,
+            bg="#333333", fg="white", activebackground=ACCENT_COLOR, activeforeground="white",
+            relief="flat", padx=8,
+            command=lambda: CommonSpicePicker(self, self.spice_name_var, "Select Common Spice")
         )
         self.common_dropdown.pack(side="left", padx=3)
 
-        self.kb_name_btn = tk.Button(self.name_row, text="KB", font=FONT_BTN, bg="#444", fg="white", relief="flat", width=4,
-                                     command=lambda: VirtualKeyboard(self, self.spice_name_var, "Enter Spice Name"))
+        self.kb_name_btn = tk.Button(
+            self.name_row, text="KB", font=FONT_BTN, bg="#444", fg="white", relief="flat", width=4,
+            command=lambda: VirtualKeyboard(self, self.spice_name_var, "Enter Spice Name")
+        )
         self.kb_name_btn.pack(side="left", padx=3)
-        self.empty_btn = tk.Button(self.name_row, text="EMPTY (Skip)", font=FONT_BTN, bg="#37474F", fg="#FF8A80", relief="flat", padx=8,
-                                   command=self.mark_slot_empty_and_next)
+
+        self.empty_btn = tk.Button(
+            self.name_row, text="EMPTY (Skip)", font=FONT_BTN, bg="#37474F", fg="#FF8A80", relief="flat", padx=8,
+            command=self.mark_slot_empty_and_next
+        )
         self.empty_btn.pack(side="left", padx=4)
 
         # Step B: Live Sensor Readout & Calibration
@@ -776,10 +858,6 @@ class InitialSetupView(tk.Frame):
         tk.Button(bottom, text="FINISH SETUP & START", font=FONT_BTN, bg=ACCENT_COLOR, fg="white", relief="flat",
                   height=2, command=self.finish_wizard).pack(side="right", fill="x", expand=True, padx=4)
 
-    def on_common_spice_selected(self, selected_spice):
-        self.spice_name_var.set(selected_spice)
-        self.common_spice_var.set("Common Spices ▼")
-
     def on_show(self):
         self.select_main_cup()
         if not self.polling_active:
@@ -794,7 +872,6 @@ class InitialSetupView(tk.Frame):
             self.poll_job = None
 
     def _apply_hardware_route_if_needed(self):
-        """Ensures the flip-flop token and MUX lines are latched before polling MUX_DT_PIN."""
         if self.route_dirty:
             self.route_dirty = False
             if self.wizard_mode == "BASE":
@@ -804,7 +881,6 @@ class InitialSetupView(tk.Frame):
                 time.sleep(0.05)
 
     def _sensor_poll_worker(self):
-        """Background thread that continuously routes and reads the active HX711 without blocking Tkinter."""
         while self.polling_active:
             if not self.action_busy:
                 self._apply_hardware_route_if_needed()
@@ -857,7 +933,6 @@ class InitialSetupView(tk.Frame):
         self.sensor_box.config(text=" Main Cup Load Cell Calibration (BASE_DT_PIN) ")
 
         self.spice_name_var.set("MAIN DISPENSING CUP")
-        self.common_spice_var.set("Common Spices ▼")
         self.name_entry.config(state="disabled")
         self.common_dropdown.config(state="disabled")
         self.kb_name_btn.config(state="disabled")
@@ -873,7 +948,6 @@ class InitialSetupView(tk.Frame):
 
         self.name_entry.config(state="normal")
         self.common_dropdown.config(state="normal")
-        self.common_spice_var.set("Common Spices ▼")
         self.kb_name_btn.config(state="normal")
         self.empty_btn.config(text="EMPTY (Skip Slot)", command=self.mark_slot_empty_and_next)
         self.next_btn.config(text="Save Slot & Next ->")
@@ -1085,414 +1159,6 @@ class InitialSetupView(tk.Frame):
                 self.controller.frames["HomeView"].on_show()
             )
         )
-    def __init__(self, parent, controller):
-        super().__init__(parent, bg=BG_COLOR)
-        self.controller = controller
-        self.wizard_mode = "BASE"
-        self.current_level = 1
-        self.current_slot = 1
-        self.poll_job = None
-        self.polling_active = False
-        self.latest_raw_val = 0.0
-        self.action_busy = False
-        self.route_dirty = True
-
-        self.spice_name_var = tk.StringVar(value="")
-        self.known_weight_var = tk.StringVar(value="64")
-
-        # Top Header & Mode/Level Selector
-        header = tk.Frame(self, bg=BG_COLOR)
-        header.pack(fill="x", padx=12, pady=4)
-        tk.Label(header, text="Setup & Calibration Wizard", font=FONT_HEADER, bg=BG_COLOR, fg=ACCENT_COLOR).pack(side="left")
-
-        self.tab_holder = tk.Frame(header, bg=BG_COLOR)
-        self.tab_holder.pack(side="right")
-
-        # Slot Bar (S1..S8) for quick jumping when in Canister mode
-        self.slot_bar = tk.Frame(self, bg=CARD_COLOR, padx=6, pady=4)
-        self.slot_bar.pack(fill="x", padx=12, pady=2)
-        self.slot_bar_lbl = tk.Label(self.slot_bar, text="Slot:", font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_MUTED, width=5, anchor="w")
-        self.slot_bar_lbl.pack(side="left")
-        self.slot_btns = {}
-        for s in range(1, SLOTS_PER_LEVEL + 1):
-            b = tk.Button(
-                self.slot_bar, text=f"S{s}", font=FONT_BTN, relief="flat", width=5,
-                command=lambda loc=s: self.select_canister_slot(self.current_level, loc)
-            )
-            b.pack(side="left", padx=2, expand=True, fill="x")
-            self.slot_btns[s] = b
-
-        # Main Wizard Card
-        self.card = tk.Frame(self, bg=CARD_COLOR, padx=14, pady=8)
-        self.card.pack(fill="both", expand=True, padx=12, pady=4)
-
-        self.slot_title_lbl = tk.Label(self.card, text="", font=FONT_SUBHEADER, bg=CARD_COLOR, fg=TEXT_COLOR)
-        self.slot_title_lbl.pack(anchor="w", pady=(0, 4))
-
-        # Step A: Spice Name or Mark Empty
-        self.name_row = tk.Frame(self.card, bg=CARD_COLOR)
-        self.name_row.pack(fill="x", pady=4)
-
-        self.name_lbl = tk.Label(self.name_row, text="Spice Name:", font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_COLOR, width=11, anchor="w")
-        self.name_lbl.pack(side="left")
-        self.name_entry = tk.Entry(self.name_row, textvariable=self.spice_name_var, font=FONT_SUBHEADER, bg="#2A2A2A", fg="white",
-                                   insertbackground="white", width=18)
-        self.name_entry.pack(side="left", padx=4, fill="x", expand=True)
-        self.kb_name_btn = tk.Button(self.name_row, text="KB", font=FONT_BTN, bg="#444", fg="white", relief="flat", width=4,
-                                     command=lambda: VirtualKeyboard(self, self.spice_name_var, "Enter Spice Name"))
-        self.kb_name_btn.pack(side="left", padx=3)
-        self.empty_btn = tk.Button(self.name_row, text="EMPTY (Skip)", font=FONT_BTN, bg="#37474F", fg="#FF8A80", relief="flat", padx=8,
-                                   command=self.mark_slot_empty_and_next)
-        self.empty_btn.pack(side="left", padx=4)
-
-        # Step B: Live Sensor Readout & Calibration
-        self.sensor_box = tk.LabelFrame(self.card, text=" Load Cell Calibration ", font=FONT_BTN,
-                                        bg=CARD_COLOR, fg=ACCENT_COLOR, padx=10, pady=6)
-        self.sensor_box.pack(fill="both", expand=True, pady=4)
-
-        live_row = tk.Frame(self.sensor_box, bg=CARD_COLOR)
-        live_row.pack(fill="x", pady=2)
-        self.live_grams_lbl = tk.Label(live_row, text="0.0 g (Uncalibrated)", font=("Helvetica", 20, "bold"),
-                                       bg=CARD_COLOR, fg=ACCENT_COLOR)
-        self.live_grams_lbl.pack(side="left", padx=(0, 15))
-        self.live_raw_lbl = tk.Label(live_row, text="Raw ADC: 0 | Offset: 0 | Scale: 1.00", font=FONT_BODY,
-                                     bg=CARD_COLOR, fg=TEXT_MUTED)
-        self.live_raw_lbl.pack(side="left")
-
-        cal_actions = tk.Frame(self.sensor_box, bg=CARD_COLOR)
-        cal_actions.pack(fill="x", pady=6)
-
-        self.zero_btn = tk.Button(cal_actions, text="1. Zero / Tare Empty", font=FONT_BTN, bg="#37474F", fg="white",
-                                  relief="flat", padx=10, pady=6, command=self.zero_current_sensor)
-        self.zero_btn.pack(side="left", padx=(0, 10))
-
-        tk.Label(cal_actions, text="Weight (nearest whole g):", font=FONT_BODY, bg=CARD_COLOR, fg=TEXT_COLOR).pack(side="left", padx=2)
-        tk.Entry(cal_actions, textvariable=self.known_weight_var, font=FONT_SUBHEADER, bg="#2A2A2A", fg="white",
-                 insertbackground="white", width=6).pack(side="left", padx=3)
-        tk.Button(cal_actions, text="KB", font=FONT_BTN, bg="#444", fg="white", relief="flat", width=3,
-                  command=lambda: VirtualKeyboard(self, self.known_weight_var, "Enter Weight (Nearest Whole Gram)")).pack(side="left", padx=3)
-
-        self.cal_btn = tk.Button(cal_actions, text="2. Calibrate Weight", font=FONT_BTN, bg=ACCENT_COLOR, fg="white",
-                                 relief="flat", padx=10, pady=6, command=self.calibrate_current_sensor)
-        self.cal_btn.pack(side="right", padx=2)
-
-        # Bottom Navigation Bar
-        bottom = tk.Frame(self, bg=BG_COLOR)
-        bottom.pack(fill="x", padx=12, pady=6)
-
-        self.prev_btn = tk.Button(bottom, text="<- Prev", font=FONT_BTN, bg="#2A2A2A", fg="white", relief="flat",
-                                  width=11, height=2, command=self.prev_step)
-        self.prev_btn.pack(side="left", padx=4)
-
-        self.next_btn = tk.Button(bottom, text="Save & Next ->", font=FONT_BTN, bg="#2E7D32", fg="white", relief="flat",
-                                  width=18, height=2, command=self.save_and_next_step)
-        self.next_btn.pack(side="left", padx=4)
-
-        tk.Button(bottom, text="FINISH SETUP & START", font=FONT_BTN, bg=ACCENT_COLOR, fg="white", relief="flat",
-                  height=2, command=self.finish_wizard).pack(side="right", fill="x", expand=True, padx=4)
-
-    def on_show(self):
-        self.select_main_cup()
-        if not self.polling_active:
-            self.polling_active = True
-            threading.Thread(target=self._sensor_poll_worker, daemon=True).start()
-        self.update_ui_from_latest()
-
-    def stop_polling(self):
-        self.polling_active = False
-        if self.poll_job:
-            self.after_cancel(self.poll_job)
-            self.poll_job = None
-
-    def _apply_hardware_route_if_needed(self):
-        """Ensures the flip-flop token and MUX lines are latched before polling MUX_DT_PIN."""
-        if self.route_dirty:
-            self.route_dirty = False
-            if self.wizard_mode == "BASE":
-                spice_backend.deactivate_hardware_slots()
-            else:
-                spice_backend.select_hardware_slot(self.current_level, self.current_slot)
-                time.sleep(0.05)
-
-    def _sensor_poll_worker(self):
-        """Background thread that continuously routes and reads the active HX711 without blocking Tkinter."""
-        while self.polling_active:
-            if not self.action_busy:
-                self._apply_hardware_route_if_needed()
-                _, dt_pin = self.get_active_wizard_sensor()
-                self.latest_raw_val = spice_backend.get_average(readings=2, dt_pin=dt_pin)
-            time.sleep(0.12)
-
-    def _build_top_tabs(self):
-        for w in self.tab_holder.winfo_children():
-            w.destroy()
-
-        bar = tk.Frame(self.tab_holder, bg=BG_COLOR)
-        bar.pack()
-
-        is_base = (self.wizard_mode == "BASE")
-        base_cal_ok = self.controller.is_sensor_calibrated("BASE")
-        base_bg = ACCENT_COLOR if is_base else (SUCCESS_COLOR if base_cal_ok else TAB_INACTIVE)
-
-        tk.Button(
-            bar, text="Main Cup", font=FONT_BTN, bg=base_bg, fg="white",
-            activebackground=ACCENT_COLOR, relief="flat", width=9, pady=4,
-            command=self.select_main_cup
-        ).pack(side="left", padx=3)
-
-        for lvl in range(1, NUM_LEVELS + 1):
-            is_active = (self.wizard_mode == "CANISTER" and self.current_level == lvl)
-            btn = tk.Button(
-                bar, text=f"Level {lvl}", font=FONT_BTN,
-                bg=ACCENT_COLOR if is_active else TAB_INACTIVE,
-                fg="white", activebackground=ACCENT_COLOR, relief="flat", width=8, pady=4,
-                command=lambda l=lvl: self.select_canister_slot(l, 1)
-            )
-            btn.pack(side="left", padx=3)
-
-    def select_main_cup(self):
-        if self.wizard_mode == "CANISTER":
-            self.save_current_slot_state()
-        self.wizard_mode = "BASE"
-        self.route_dirty = True
-        self._build_top_tabs()
-
-        for s, btn in self.slot_btns.items():
-            btn.config(bg="#222222", fg="#777")
-
-        is_cal = self.controller.is_sensor_calibrated("BASE")
-        cal_status = "CALIBRATED" if is_cal else "UNCALIBRATED (Assumed 0.0g)"
-        self.slot_title_lbl.config(
-            text=f"Step 0: Main Dispensing Cup (BASE GPIO {spice_backend.BASE_DT_PIN})  —  {cal_status}"
-        )
-        self.sensor_box.config(text=" Main Cup Load Cell Calibration (BASE_DT_PIN) ")
-
-        self.spice_name_var.set("MAIN DISPENSING CUP")
-        self.name_entry.config(state="disabled")
-        self.kb_name_btn.config(state="disabled")
-        self.empty_btn.config(text="Skip Main Cup ->", command=lambda: self.select_canister_slot(1, 1))
-        self.next_btn.config(text="Next: Level 1 Slot 1 ->")
-
-    def select_canister_slot(self, level, slot):
-        self.wizard_mode = "CANISTER"
-        self.current_level = level
-        self.current_slot = slot
-        self.route_dirty = True
-        self._build_top_tabs()
-
-        self.name_entry.config(state="normal")
-        self.kb_name_btn.config(state="normal")
-        self.empty_btn.config(text="EMPTY (Skip Slot)", command=self.mark_slot_empty_and_next)
-        self.next_btn.config(text="Save Slot & Next ->")
-        self.sensor_box.config(text=f" Canister Load Cell Calibration (Level {level}, Slot {slot}) ")
-
-        for s, btn in self.slot_btns.items():
-            s_key = slot_sensor_key(self.current_level, s)
-            is_cal = self.controller.is_sensor_calibrated(s_key)
-            name, _ = self.controller.get_spice_at(self.current_level, s)
-            if s == self.current_slot:
-                bg = ACCENT_COLOR
-            elif not is_empty_name(name) and is_cal:
-                bg = SUCCESS_COLOR
-            else:
-                bg = "#2A2A2A"
-            btn.config(bg=bg, fg="white")
-
-        name, _ = self.controller.get_spice_at(level, slot)
-        disp = "" if is_empty_name(name) else name
-        self.spice_name_var.set(disp)
-
-        s_key = slot_sensor_key(level, slot)
-        cal_status = "CALIBRATED" if self.controller.is_sensor_calibrated(s_key) else "UNCALIBRATED (Assumed 0.0g)"
-        self.slot_title_lbl.config(
-            text=f"Configuring Level {level}, Slot {slot}  —  Sensor Status: {cal_status}"
-        )
-
-    def get_active_wizard_sensor(self):
-        if self.wizard_mode == "BASE":
-            return "BASE", spice_backend.BASE_DT_PIN
-        return slot_sensor_key(self.current_level, self.current_slot), spice_backend.MUX_DT_PIN
-
-    def save_current_slot_state(self):
-        if self.wizard_mode == "BASE":
-            self.controller.save_config()
-            return
-
-        raw_name = self.spice_name_var.get().strip()
-        lvl, loc = self.current_level, self.current_slot
-        s_key = slot_sensor_key(lvl, loc)
-
-        if is_empty_name(raw_name):
-            self.controller.set_spice_at(lvl, loc, "EMPTY", weight=0.0)
-        else:
-            if self.controller.is_sensor_calibrated(s_key):
-                w = self.controller.raw_to_grams(self.latest_raw_val, s_key)
-            else:
-                w = 0.0
-            self.controller.set_spice_at(lvl, loc, raw_name, weight=w)
-        self.controller.save_config()
-
-    def mark_slot_empty_and_next(self):
-        if self.wizard_mode == "BASE":
-            self.select_canister_slot(1, 1)
-            return
-        self.spice_name_var.set("EMPTY")
-        self.controller.set_spice_at(self.current_level, self.current_slot, "EMPTY", weight=0.0)
-        self.controller.save_config()
-        self.advance_coordinates(1)
-
-    def save_and_next_step(self):
-        if self.wizard_mode == "BASE":
-            self.controller.save_config()
-            self.select_canister_slot(1, 1)
-            return
-        if not self.spice_name_var.get().strip():
-            self.spice_name_var.set("EMPTY")
-        self.save_current_slot_state()
-        self.advance_coordinates(1)
-
-    def prev_step(self):
-        if self.wizard_mode == "BASE":
-            return
-        self.save_current_slot_state()
-        if self.current_level == 1 and self.current_slot == 1:
-            self.select_main_cup()
-        else:
-            self.advance_coordinates(-1)
-
-    def advance_coordinates(self, step):
-        idx = (self.current_level - 1) * SLOTS_PER_LEVEL + (self.current_slot - 1) + step
-        total = NUM_LEVELS * SLOTS_PER_LEVEL
-        idx = max(0, min(total - 1, idx))
-        new_lvl = (idx // SLOTS_PER_LEVEL) + 1
-        new_slot = (idx % SLOTS_PER_LEVEL) + 1
-        self.select_canister_slot(new_lvl, new_slot)
-
-    def zero_current_sensor(self):
-        if self.action_busy:
-            return
-        self.action_busy = True
-        self.zero_btn.config(state="disabled", text="Zeroing...")
-        s_key, dt_pin = self.get_active_wizard_sensor()
-
-        def _worker():
-            if self.wizard_mode == "CANISTER":
-                spice_backend.select_hardware_slot(self.current_level, self.current_slot)
-                time.sleep(0.05)
-            raw_zero = spice_backend.get_average(readings=4, dt_pin=dt_pin)
-            self.latest_raw_val = raw_zero
-            self.after(0, lambda: self._finish_zero(s_key, raw_zero))
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-    def _finish_zero(self, s_key, raw_zero):
-        self.action_busy = False
-        self.zero_btn.config(state="normal", text="1. Zero / Tare Empty")
-        cal = self.controller.get_sensor_calibration(s_key)
-        cal["offset"] = float(raw_zero)
-        self.controller.save_config()
-        label = "Main Cup (BASE)" if s_key == "BASE" else f"Level {self.current_level} Slot {self.current_slot}"
-        messagebox.showinfo("Zeroed", f"{label} zero offset saved ({raw_zero:,.0f}).\nNow place known weight and tap '2. Calibrate Weight'.")
-
-    def calibrate_current_sensor(self):
-        if self.action_busy:
-            return
-        try:
-            known_g = float(int(round(float(self.known_weight_var.get().strip()))))
-            if known_g <= 0:
-                raise ValueError
-            self.known_weight_var.set(str(int(known_g)))
-        except ValueError:
-            messagebox.showwarning("Invalid Weight", "Enter a positive weight to the nearest whole gram (e.g., 64).")
-            return
-
-        self.action_busy = True
-        self.cal_btn.config(state="disabled", text="Calibrating...")
-        s_key, dt_pin = self.get_active_wizard_sensor()
-
-        def _worker():
-            if self.wizard_mode == "CANISTER":
-                spice_backend.select_hardware_slot(self.current_level, self.current_slot)
-                time.sleep(0.05)
-            raw_loaded = spice_backend.get_average(readings=4, dt_pin=dt_pin)
-            self.latest_raw_val = raw_loaded
-            self.after(0, lambda: self._finish_calibrate(s_key, known_g, raw_loaded))
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-    def _finish_calibrate(self, s_key, known_g, raw_loaded):
-        self.action_busy = False
-        self.cal_btn.config(state="normal", text="2. Calibrate Weight")
-        cal = self.controller.get_sensor_calibration(s_key)
-        offset = cal.get("offset", 0.0)
-        delta = raw_loaded - offset
-
-        if abs(delta) < 1e-3:
-            if not spice_backend.HW_CONNECTED:
-                cal["scale"] = 100.0
-                cal["calibrated"] = True
-                if self.wizard_mode == "CANISTER":
-                    name = self.spice_name_var.get().strip()
-                    if not is_empty_name(name):
-                        self.controller.set_spice_at(self.current_level, self.current_slot, name, weight=known_g)
-                    self.select_canister_slot(self.current_level, self.current_slot)
-                else:
-                    self.select_main_cup()
-                self.controller.save_config()
-                messagebox.showinfo("Simulated Calibration", f"[Simulation Mode] Calibrated {s_key} to {int(known_g)}g.")
-                return
-
-            messagebox.showwarning(
-                "No Sensor Change",
-                f"Loaded reading ({raw_loaded:,.0f}) matches zero offset ({offset:,.0f}).\n"
-                "Zero the empty sensor first, then place the known weight on it."
-            )
-            return
-
-        cal["scale"] = float(delta / known_g)
-        cal["calibrated"] = True
-
-        if self.wizard_mode == "CANISTER":
-            name = self.spice_name_var.get().strip()
-            if not is_empty_name(name):
-                self.controller.set_spice_at(self.current_level, self.current_slot, name, weight=known_g)
-            self.select_canister_slot(self.current_level, self.current_slot)
-        else:
-            self.select_main_cup()
-
-        self.controller.save_config()
-        messagebox.showinfo("Calibrated", f"Sensor '{s_key}' calibrated to {int(known_g)}g!")
-
-    def update_ui_from_latest(self):
-        if not self.polling_active:
-            return
-        s_key, _ = self.get_active_wizard_sensor()
-        raw_val = self.latest_raw_val
-        cal = self.controller.get_sensor_calibration(s_key)
-        is_cal = self.controller.is_sensor_calibrated(s_key)
-        grams = self.controller.raw_to_grams(raw_val, s_key)
-
-        if is_cal:
-            self.live_grams_lbl.config(text=f"{grams:.1f} g (Calibrated)", fg=SUCCESS_COLOR)
-        else:
-            self.live_grams_lbl.config(text="0.0 g (Uncalibrated -> Assumed 0g)", fg=ACCENT_COLOR)
-
-        self.live_raw_lbl.config(
-            text=f"Raw ADC: {int(raw_val):,} | Offset: {cal['offset']:,.0f} | Scale: {cal['scale']:,.2f}"
-        )
-        self.poll_job = self.after(150, self.update_ui_from_latest)
-
-    def finish_wizard(self):
-        self.save_current_slot_state()
-        self.stop_polling()
-        self.controller.show_frame("HomeView")
-        self.controller.refresh_all_canister_weights_async(
-            on_complete=lambda: (
-                self.controller.save_config(),
-                self.controller.frames["HomeView"].on_show()
-            )
-        )
-
 
 # --- Load Cell Debug, Multi-Sensor Reader & Known-Weight Calibration View (Threaded) ---
 
@@ -1694,7 +1360,6 @@ class ReplaceSpiceInputView(tk.Frame):
         super().__init__(parent, bg=BG_COLOR)
         self.controller = controller
         self.new_name_var = tk.StringVar()
-        self.common_spice_var = tk.StringVar(value="Select Common Spice ▼")
 
         side = tk.Frame(self, bg=CARD_COLOR, width=150)
         side.pack(side="left", fill="y", padx=5, pady=5)
@@ -1713,18 +1378,11 @@ class ReplaceSpiceInputView(tk.Frame):
         btn_row = tk.Frame(center, bg=BG_COLOR)
         btn_row.pack(pady=4)
 
-        self.common_dropdown = tk.OptionMenu(
-            btn_row, self.common_spice_var, *COMMON_SPICES,
-            command=self.on_common_spice_selected
-        )
-        self.common_dropdown.config(
-            font=FONT_BTN, bg="#333333", fg="white",
-            activebackground=ACCENT_COLOR, activeforeground="white",
-            highlightthickness=0, relief="flat", width=20, pady=5
-        )
-        self.common_dropdown["menu"].config(
-            font=FONT_BODY, bg="#2A2A2A", fg="white",
-            activebackground=ACCENT_COLOR, activeforeground="white"
+        self.common_dropdown = tk.Button(
+            btn_row, text="Common Spices ▼", font=FONT_BTN,
+            bg="#333333", fg="white", activebackground=ACCENT_COLOR, activeforeground="white",
+            relief="flat", padx=10, pady=5,
+            command=lambda: CommonSpicePicker(self, self.new_name_var, "Select Common Spice")
         )
         self.common_dropdown.pack(side="left", padx=5)
 
@@ -1739,17 +1397,12 @@ class ReplaceSpiceInputView(tk.Frame):
         self.save_btn = create_nav_btn(center, "Save & Read Sensor", self.save_spice, bg=ACCENT_COLOR, fg="white", width=22)
         self.save_btn.pack(pady=12)
 
-    def on_common_spice_selected(self, selected_spice):
-        self.new_name_var.set(selected_spice)
-        self.common_spice_var.set("Select Common Spice ▼")
-
     def on_show(self):
         lvl, loc = self.controller.target_slot_to_replace
         current_name, _ = self.controller.get_spice_at(lvl, loc)
         display_name = "EMPTY" if is_empty_name(current_name) else current_name
         self.title_lbl.config(text=f"Level {lvl}, Slot {loc} (Current: {display_name})")
         self.new_name_var.set("" if is_empty_name(current_name) else current_name)
-        self.common_spice_var.set("Select Common Spice ▼")
 
         s_key = slot_sensor_key(lvl, loc)
         if self.controller.is_sensor_calibrated(s_key):
@@ -1785,7 +1438,6 @@ class ReplaceSpiceInputView(tk.Frame):
     def _on_save_done(self):
         self.save_btn.config(state="normal", text="Save & Read Sensor")
         self.controller.show_frame("IndividualSpicesView")
-
 # --- Move / Swap Spice View ---
 class MoveSpiceView(tk.Frame):
     def __init__(self, parent, controller):
