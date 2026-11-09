@@ -2332,12 +2332,14 @@ class LoadCellDebugView(tk.Frame):
         self.controller = controller
         self.update_job = None
         self.polling_active = False
+        self.worker_thread = None
         self.last_raw_val = 0.0
-        self.action_busy = False
 
         self.sensor_mode = "BASE"
         self.selected_level = 1
         self.selected_slot = 1
+        self.route_dirty = True
+        self.pending_action = None  # ("TARE", s_key, dt_pin) or ("CAL", s_key, dt_pin, known_g)
         self.known_weight_var = tk.StringVar(value="64")
 
         side = tk.Frame(self, bg=CARD_COLOR, width=150)
@@ -2420,7 +2422,7 @@ class LoadCellDebugView(tk.Frame):
         self.raw_lbl = tk.Label(vals_row, text="Raw ADC: 0\nOffset: 0 | Scale: 1.00", font=FONT_BODY, bg=CARD_COLOR, fg=TEXT_MUTED, justify="left")
         self.raw_lbl.pack(side="left")
 
-        self.canvas = tk.Canvas(readout_card, bg="#262626", highlightthickness=0, width=560, height=22)
+        self.canvas = tk.Canvas(readout_card, bg="#262626", highlightthickness=0, width=560, height=20)
         self.canvas.pack(fill="x", pady=4)
 
         cal_card = tk.LabelFrame(
@@ -2474,6 +2476,13 @@ class LoadCellDebugView(tk.Frame):
         )
         self.cal_btn.pack(side="right", padx=3)
 
+        # Inline non-blocking status banner (avoids modal messagebox deadlocks on Pi touchscreen)
+        self.status_banner = tk.Label(
+            cal_card, text="Ready — Select a sensor above to read, zero, or calibrate.",
+            font=FONT_BODY, bg=CARD_COLOR, fg=TEXT_MUTED, anchor="w"
+        )
+        self.status_banner.pack(fill="x", pady=(4, 0))
+
     def get_active_sensor_key(self):
         if self.sensor_mode == "BASE":
             return "BASE"
@@ -2487,35 +2496,73 @@ class LoadCellDebugView(tk.Frame):
         )
 
     def on_show(self):
+        if self.update_job:
+            self.after_cancel(self.update_job)
+            self.update_job = None
+
+        self.pending_action = None
+        self.tare_btn.config(state="normal", text="1. Zero / Tare (Empty)")
+        self.cal_btn.config(state="normal", text="2. Calibrate Known Weight")
+        self.status_banner.config(text="Ready — Select a sensor above to read, zero, or calibrate.", fg=TEXT_MUTED)
+
         self.set_sensor_mode(self.sensor_mode)
-        if not self.polling_active:
-            self.polling_active = True
-            threading.Thread(target=self._debug_poll_worker, daemon=True).start()
+        self.polling_active = True
+        if self.worker_thread is None or not self.worker_thread.is_alive():
+            self.worker_thread = threading.Thread(target=self._debug_poll_worker, daemon=True)
+            self.worker_thread.start()
         self.update_sensor_ui()
 
+    def _apply_route_if_needed(self):
+        if self.route_dirty:
+            self.route_dirty = False
+            if self.sensor_mode == "BASE":
+                spice_backend.deactivate_hardware_slots()
+            else:
+                spice_backend.select_hardware_slot(self.selected_level, self.selected_slot)
+                time.sleep(0.04)
+
     def _debug_poll_worker(self):
-        """Background thread that continuously polls the selected HX711 pin."""
+        """
+        Single hardware worker thread for LoadCellDebugView.
+        Handles slot routing, continuous polling, and queued Zero/Calibrate
+        actions sequentially so multiple threads never fight over _hx711_lock.
+        """
         while self.polling_active:
-            if not self.action_busy:
+            try:
+                self._apply_route_if_needed()
+
+                action = self.pending_action
+                if action is not None:
+                    self.pending_action = None
+                    kind = action[0]
+                    if kind == "TARE":
+                        _, s_key, dt_pin = action
+                        raw_zero = spice_backend.get_average(readings=3, dt_pin=dt_pin)
+                        self.last_raw_val = raw_zero
+                        self.after(0, lambda k=s_key, r=raw_zero: self._finish_tare(k, r))
+                    elif kind == "CAL":
+                        _, s_key, dt_pin, known_g = action
+                        raw_loaded = spice_backend.get_average(readings=3, dt_pin=dt_pin)
+                        self.last_raw_val = raw_loaded
+                        self.after(0, lambda k=s_key, g=known_g, r=raw_loaded: self._finish_calibrate(k, g, r))
+                    continue
+
                 dt_pin = self.get_active_dt_pin()
                 self.last_raw_val = spice_backend.get_average(readings=2, dt_pin=dt_pin)
+            except Exception as e:
+                print(f"Sensor debug poll error: {e}")
             time.sleep(0.12)
 
     def set_sensor_mode(self, mode):
         self.sensor_mode = mode
-        if mode == "BASE":
-            threading.Thread(target=spice_backend.deactivate_hardware_slots, daemon=True).start()
-        else:
-            lvl, slot = self.selected_level, self.selected_slot
-            threading.Thread(target=spice_backend.select_hardware_slot, args=(lvl, slot), daemon=True).start()
+        self.route_dirty = True
         self.refresh_controls_ui()
 
     def select_canister(self, level, slot):
         self.selected_level = level
         self.selected_slot = slot
-        if self.sensor_mode != "MUX":
-            self.sensor_mode = "MUX"
-        threading.Thread(target=spice_backend.select_hardware_slot, args=(level, slot), daemon=True).start()
+        self.sensor_mode = "MUX"
+        self.route_dirty = True
         self.refresh_controls_ui()
 
     def refresh_controls_ui(self):
@@ -2554,34 +2601,26 @@ class LoadCellDebugView(tk.Frame):
             )
 
     def tare_current_sensor(self):
-        if self.action_busy:
+        if self.pending_action is not None:
             return
-        self.action_busy = True
-        self.tare_btn.config(state="disabled", text="Zeroing...")
         sensor_key = self.get_active_sensor_key()
         dt_pin = self.get_active_dt_pin()
-
-        def _worker():
-            raw_zero = spice_backend.get_average(readings=4, dt_pin=dt_pin)
-            self.last_raw_val = raw_zero
-            self.after(0, lambda: self._finish_tare(sensor_key, raw_zero))
-
-        threading.Thread(target=_worker, daemon=True).start()
+        self.tare_btn.config(state="disabled", text="Zeroing...")
+        self.status_banner.config(text=f"Zeroing {sensor_key}...", fg=ACCENT_COLOR)
+        self.pending_action = ("TARE", sensor_key, dt_pin)
 
     def _finish_tare(self, sensor_key, raw_zero):
-        self.action_busy = False
         self.tare_btn.config(state="normal", text="1. Zero / Tare (Empty)")
         cal = self.controller.get_sensor_calibration(sensor_key)
         cal["offset"] = float(raw_zero)
         self.controller.save_config()
-
-        messagebox.showinfo(
-            "Sensor Zeroed",
-            f"Sensor '{sensor_key}' zeroed!\nResting Offset saved as: {raw_zero:,.0f}"
+        self.status_banner.config(
+            text=f"✓ '{sensor_key}' zeroed! Offset saved: {raw_zero:,.0f}. Place weight & tap Calibrate.",
+            fg=SUCCESS_COLOR
         )
 
     def calibrate_with_known_weight(self):
-        if self.action_busy:
+        if self.pending_action is not None:
             return
         raw_str = self.known_weight_var.get().strip()
         try:
@@ -2590,26 +2629,19 @@ class LoadCellDebugView(tk.Frame):
                 raise ValueError
             self.known_weight_var.set(str(int(known_grams)))
         except ValueError:
-            messagebox.showwarning(
-                "Invalid Weight",
-                "Please enter a positive weight to the nearest whole gram (e.g., 64)."
+            self.status_banner.config(
+                text="⚠ Invalid weight: Enter a positive whole gram value (e.g., 64).",
+                fg=ALERT_COLOR
             )
             return
 
-        self.action_busy = True
-        self.cal_btn.config(state="disabled", text="Calibrating...")
         sensor_key = self.get_active_sensor_key()
         dt_pin = self.get_active_dt_pin()
-
-        def _worker():
-            raw_loaded = spice_backend.get_average(readings=4, dt_pin=dt_pin)
-            self.last_raw_val = raw_loaded
-            self.after(0, lambda: self._finish_calibrate(sensor_key, known_grams, raw_loaded))
-
-        threading.Thread(target=_worker, daemon=True).start()
+        self.cal_btn.config(state="disabled", text="Calibrating...")
+        self.status_banner.config(text=f"Calibrating {sensor_key} with {int(known_grams)}g...", fg=ACCENT_COLOR)
+        self.pending_action = ("CAL", sensor_key, dt_pin, known_grams)
 
     def _finish_calibrate(self, sensor_key, known_grams, raw_loaded):
-        self.action_busy = False
         self.cal_btn.config(state="normal", text="2. Calibrate Known Weight")
         cal = self.controller.get_sensor_calibration(sensor_key)
         offset = cal.get("offset", 0.0)
@@ -2624,16 +2656,15 @@ class LoadCellDebugView(tk.Frame):
                     if spice_name and not is_empty_name(spice_name):
                         self.controller.spices[spice_name]["weight"] = round(known_grams, 2)
                 self.controller.save_config()
-                messagebox.showinfo(
-                    "Simulated Calibration",
-                    f"[Simulation Mode] Calibrated '{sensor_key}' to {int(known_grams)}g."
+                self.status_banner.config(
+                    text=f"✓ [Sim Mode] '{sensor_key}' calibrated to {int(known_grams)}g.",
+                    fg=SUCCESS_COLOR
                 )
                 return
 
-            messagebox.showwarning(
-                "No Change Detected",
-                f"Raw reading ({raw_loaded:,.0f}) is identical to the zero offset ({offset:,.0f}).\n\n"
-                "Make sure you:\n1. Zero the empty scale first\n2. Place the known weight on the sensor\n3. Verify hardware connection."
+            self.status_banner.config(
+                text=f"⚠ No sensor change ({raw_loaded:,.0f} == offset {offset:,.0f}). Zero empty sensor first!",
+                fg=ALERT_COLOR
             )
             return
 
@@ -2647,16 +2678,14 @@ class LoadCellDebugView(tk.Frame):
                 self.controller.spices[spice_name]["weight"] = round(known_grams, 2)
 
         self.controller.save_config()
-        messagebox.showinfo(
-            "Calibration Saved",
-            f"Sensor '{sensor_key}' calibrated to {int(known_grams)}g!\n\n"
-            f"Zero Offset: {offset:,.0f}\n"
-            f"Loaded Reading: {raw_loaded:,.0f}\n"
-            f"Scale Factor: {new_scale:,.2f} counts/g"
+        self.status_banner.config(
+            text=f"✓ '{sensor_key}' calibrated to {int(known_grams)}g! (Scale: {new_scale:,.1f} cts/g)",
+            fg=SUCCESS_COLOR
         )
 
     def go_back(self):
         self.polling_active = False
+        self.pending_action = None
         if self.update_job:
             self.after_cancel(self.update_job)
             self.update_job = None
@@ -2687,12 +2716,11 @@ class LoadCellDebugView(tk.Frame):
         pct = max(0.0, min(abs(grams) / self.controller.max_capacity, 1.0))
         self.canvas.delete("all")
         w = self.canvas.winfo_width() or 560
-        h = 22
+        h = 20
         fill_w = w * pct
         self.canvas.create_rectangle(0, 0, fill_w, h, fill=ACCENT_COLOR, outline="")
 
         self.update_job = self.after(150, self.update_sensor_ui)
-
 def on_closing_app():
     spice_backend.cleanup_gpio()
     app.destroy()

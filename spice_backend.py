@@ -83,50 +83,6 @@ def reset_level_shift_register():
         lgpio.gpio_write(h, CNT_RST, 0)
         time.sleep(0.001)
 
-
-def select_hardware_slot(level, location):
-    """
-    Activates the specified level (1..3) via the token shift-register flip-flops
-    and selects the canister location (1..8) via the 3-bit MUX selector pins.
-    """
-    mux_val = max(0, min(7, location - 1))
-    b0 = (mux_val >> 0) & 1
-    b1 = (mux_val >> 1) & 1
-    b2 = (mux_val >> 2) & 1
-
-    if not HW_CONNECTED:
-        return
-
-    with _hx711_lock:
-        # 1. Clear flip-flops so no level is enabled while switching
-        reset_level_shift_register()
-
-        with _gpio_lock:
-            # 2. Set MUX selector lines for location (0-7)
-            lgpio.gpio_write(h, MUX_B0, b0)
-            lgpio.gpio_write(h, MUX_B1, b1)
-            lgpio.gpio_write(h, MUX_B2, b2)
-
-            # 3. Pass TOKEN into Level 1 on the first rising edge of PULSE
-            lgpio.gpio_write(h, TOKEN, 1)
-            time.sleep(0.001)
-            lgpio.gpio_write(h, PULSE, 1)
-            time.sleep(0.001)
-            lgpio.gpio_write(h, PULSE, 0)
-            time.sleep(0.001)
-
-            # Pull TOKEN low so subsequent pulses shift the single high bit upward
-            lgpio.gpio_write(h, TOKEN, 0)
-            time.sleep(0.001)
-
-            # 4. Shift token up to target level (Level 2 = 1 extra pulse, Level 3 = 2 extra pulses)
-            for _ in range(level - 1):
-                lgpio.gpio_write(h, PULSE, 1)
-                time.sleep(0.001)
-                lgpio.gpio_write(h, PULSE, 0)
-                time.sleep(0.001)
-
-
 def set_rumble(active=False):
     """Controls the rumble/agitator motor on GPIO 21."""
     global RUMBLE_STATE
