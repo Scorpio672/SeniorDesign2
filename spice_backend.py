@@ -218,14 +218,18 @@ def read_hx711(dt_pin=BASE_DT_PIN, timeout=0.5):
             # 25th pulse for 128 gain (Channel A)
             lgpio.gpio_write(h, SCK_PIN, 1)
             i = 0
-            while i < 10:
+            while i < 20:
                 i += 1
             lgpio.gpio_write(h, SCK_PIN, 0)
+            while i < 30:
+                i += 1
 
         # Convert 2's complement
         if count & 0x800000:
             count -= 0x1000000
-
+        i = 0
+        while i < 10000:
+            i = i + 1
         return count
 
 
