@@ -497,10 +497,57 @@ class SpiceApp(tk.Tk):
                     }
 
     def show_frame(self, page_name):
+        # Stop live polling on any currently active view before switching frames
+        for f in self.frames.values():
+            if hasattr(f, "on_hide"):
+                f.on_hide()
         frame = self.frames[page_name]
         if hasattr(frame, "on_show"):
             frame.on_show()
         frame.tkraise()
+
+    def poll_active_level_once(self, level, stop_check=None, on_slot_updated=None):
+        """
+        Polls the non-empty, calibrated slots on `level` sequentially.
+        Calls `on_slot_updated()` on the main thread right after each slot is
+        measured so the GUI updates live every second without waiting for all 8 slots.
+        """
+        if not hasattr(self, "_level_poll_lock"):
+            self._level_poll_lock = threading.Lock()
+
+        # Prevent overlapping level scans from fighting over the MUX
+        if not self._level_poll_lock.acquire(blocking=False):
+            return
+
+        try:
+            for loc in range(1, SLOTS_PER_LEVEL + 1):
+                if stop_check and stop_check():
+                    return
+
+                name, data = self.get_spice_at(level, loc)
+                if not name or is_empty_name(name):
+                    if data is not None:
+                        data["weight"] = 0.0
+                    continue
+
+                s_key = slot_sensor_key(level, loc)
+                if not self.is_sensor_calibrated(s_key):
+                    data["weight"] = 0.0
+                    continue
+
+                if spice_backend.HW_CONNECTED:
+                    # Select slot and allow HX711 to settle cleanly before reading
+                    raw = spice_backend.read_canister(
+                        level, loc, readings=1, settle_delay=0.05, select_slot=True
+                    )
+                    if raw not in (0, 8388607, -8388608):
+                        data["weight"] = self.raw_to_grams(raw, s_key)
+
+                if on_slot_updated and not (stop_check and stop_check()):
+                    self.after(0, on_slot_updated)
+        finally:
+            self._level_poll_lock.release()
+
 
     def get_loaded_spice_key(self, ingredient_name):
         """Finds the exact dictionary key in self.spices matching ingredient_name (case-insensitive)."""
@@ -1238,12 +1285,16 @@ class HomeView(tk.Frame):
         )
 
 
-# --- Individual Spices View ---
+# --- Individual Spices View (1 Hz Live Weight Updates) ---
 class IndividualSpicesView(tk.Frame):
     def __init__(self, parent, controller):
         super().__init__(parent, bg=BG_COLOR)
         self.controller = controller
         self.current_level = 1
+        self.polling_active = False
+        self.ui_job = None
+        self.worker_thread = None
+        self.slot_buttons = {}
 
         side = tk.Frame(self, bg=CARD_COLOR, width=150)
         side.pack(side="left", fill="y", padx=5, pady=5)
@@ -1266,26 +1317,68 @@ class IndividualSpicesView(tk.Frame):
         self.cards_frame = tk.Frame(self.main_area, bg=BG_COLOR)
         self.cards_frame.pack(fill="both", expand=True, pady=5)
 
+        self._build_card_grid()
+
+    def _build_card_grid(self):
+        """Creates the 8 slot buttons once so 1-second updates never destroy active buttons."""
+        for w in self.cards_frame.winfo_children():
+            w.destroy()
+        self.slot_buttons.clear()
+
+        for loc in range(1, SLOTS_PER_LEVEL + 1):
+            r = 0 if loc <= 4 else 1
+            c = (loc - 1) % 4
+            btn = tk.Button(
+                self.cards_frame, text="", font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_COLOR,
+                relief="ridge", bd=2, activebackground=ACCENT_COLOR, wraplength=130,
+                command=lambda s=loc: self._on_slot_clicked(s)
+            )
+            btn.grid(row=r, column=c, padx=5, pady=5, sticky="nsew")
+            self.cards_frame.grid_columnconfigure(c, weight=1)
+            self.cards_frame.grid_rowconfigure(r, weight=1)
+            self.slot_buttons[loc] = btn
+
     def on_show(self):
+        self.polling_active = True
         self.switch_level(self.current_level)
+        if self.worker_thread is None or not self.worker_thread.is_alive():
+            self.worker_thread = threading.Thread(target=self._poll_worker, daemon=True)
+            self.worker_thread.start()
+        self._schedule_ui_refresh()
+
+    def on_hide(self):
+        self.polling_active = False
+        if self.ui_job:
+            self.after_cancel(self.ui_job)
+            self.ui_job = None
+
+    def _poll_worker(self):
+        while self.polling_active:
+            lvl = self.current_level
+            self.controller.poll_active_level_once(
+                lvl, stop_check=lambda: (not self.polling_active or self.current_level != lvl)
+            )
+            time.sleep(1.0)
+
+    def _schedule_ui_refresh(self):
+        if not self.polling_active:
+            return
+        self._update_cards_in_place()
+        self.ui_job = self.after(1000, self._schedule_ui_refresh)
 
     def switch_level(self, level):
         self.current_level = level
         for w in self.tab_holder.winfo_children():
             w.destroy()
         create_level_tabs(self.tab_holder, self.current_level, self.switch_level).pack()
+        self._update_cards_in_place()
 
-        # Render immediately using cached weights, then refresh in background
-        self._render_cards()
-        self.controller.refresh_level_weights_async(level, on_complete=self._render_cards)
-
-    def _render_cards(self):
-        for w in self.cards_frame.winfo_children():
-            w.destroy()
-
+    def _update_cards_in_place(self):
         for loc in range(1, SLOTS_PER_LEVEL + 1):
-            r = 0 if loc <= 4 else 1
-            c = (loc - 1) % 4
+            btn = self.slot_buttons.get(loc)
+            if not btn:
+                continue
+
             name, data = self.controller.get_spice_at(self.current_level, loc)
             empty = is_empty_name(name)
             s_key = slot_sensor_key(self.current_level, loc)
@@ -1301,20 +1394,18 @@ class IndividualSpicesView(tk.Frame):
                 btn_bg = CARD_COLOR
                 btn_state = "normal"
 
-            btn = tk.Button(
-                self.cards_frame, text=display_text, font=FONT_BTN, bg=btn_bg, fg=TEXT_COLOR,
-                relief="ridge", bd=2, activebackground=ACCENT_COLOR, state=btn_state, wraplength=130,
-                command=lambda n=name: self.select_spice(n)
-            )
-            btn.grid(row=r, column=c, padx=5, pady=5, sticky="nsew")
-            self.cards_frame.grid_columnconfigure(c, weight=1)
-            self.cards_frame.grid_rowconfigure(r, weight=1)
+            btn.config(text=display_text, bg=btn_bg, state=btn_state)
+
+    def _on_slot_clicked(self, loc):
+        name, _ = self.controller.get_spice_at(self.current_level, loc)
+        if name and not is_empty_name(name):
+            self.select_spice(name)
 
     def select_spice(self, name):
+        self.on_hide()
         self.controller.selected_item = name
         self.controller.selected_is_seasoning = False
         self.controller.show_frame("DispensePrepView")
-
 
 # --- Change / Replace Spice Workflow ---
 class ReplaceSpiceSelectView(tk.Frame):
@@ -2261,12 +2352,16 @@ class DispensingProgressView(tk.Frame):
         self.controller.show_frame("HomeView")
 
 
-# --- Dedicated Current Capacity View (Threaded Sensor Refresh) ---
+# --- Dedicated Current Capacity View (1 Hz Live Weight Updates) ---
 class CapacityView(tk.Frame):
     def __init__(self, parent, controller):
         super().__init__(parent, bg=BG_COLOR)
         self.controller = controller
         self.current_level = 1
+        self.polling_active = False
+        self.ui_job = None
+        self.worker_thread = None
+        self.slot_widgets = {}
 
         side = tk.Frame(self, bg=CARD_COLOR, width=150)
         side.pack(side="left", fill="y", padx=5, pady=5)
@@ -2289,31 +2384,15 @@ class CapacityView(tk.Frame):
         self.rack = tk.Frame(self.container, bg=BG_COLOR)
         self.rack.pack(fill="both", expand=True, pady=8)
 
-    def on_show(self):
-        self.switch_level(self.current_level)
+        self._build_rack_columns()
 
-    def switch_level(self, level):
-        self.current_level = level
-        for w in self.tab_holder.winfo_children():
-            w.destroy()
-        create_level_tabs(self.tab_holder, self.current_level, self.switch_level).pack()
-
-        self._render_rack()
-        self.controller.refresh_level_weights_async(level, on_complete=self._render_rack)
-
-    def _render_rack(self):
+    def _build_rack_columns(self):
+        """Builds the 8 canister columns and canvas bar items once."""
         for w in self.rack.winfo_children():
             w.destroy()
+        self.slot_widgets.clear()
 
         for loc in range(1, SLOTS_PER_LEVEL + 1):
-            name, data = self.controller.get_spice_at(self.current_level, loc)
-            empty = is_empty_name(name)
-            s_key = slot_sensor_key(self.current_level, loc)
-            is_cal = self.controller.is_sensor_calibrated(s_key)
-
-            weight = 0.0 if (empty or not is_cal) else data["weight"]
-            pct = 0.0 if (empty or not is_cal) else min(100.0, (weight / self.controller.max_capacity) * 100.0)
-
             col = tk.Frame(self.rack, bg=CARD_COLOR, padx=3, pady=5)
             col.pack(side="left", fill="both", expand=True, padx=2)
 
@@ -2321,11 +2400,97 @@ class CapacityView(tk.Frame):
 
             canvas = tk.Canvas(col, bg="#262626", highlightthickness=0, width=42, height=170)
             canvas.pack(fill="both", expand=True, pady=4)
+            bar_id = canvas.create_rectangle(0, 170, 42, 170, fill=SUCCESS_COLOR, outline="")
+
+            info_lbl = tk.Label(col, text="", font=("Helvetica", 8), bg=CARD_COLOR, fg=TEXT_MUTED)
+            info_lbl.pack()
+
+            name_lbl = tk.Label(col, text="", font=("Helvetica", 8, "bold"), bg=CARD_COLOR, fg=TEXT_COLOR, wraplength=62)
+            name_lbl.pack(side="bottom")
+
+            self.slot_widgets[loc] = {
+                "canvas": canvas,
+                "bar_id": bar_id,
+                "info_lbl": info_lbl,
+                "name_lbl": name_lbl
+            }
+
+    def on_show(self):
+        self.polling_active = True
+        self.switch_level(self.current_level)
+        if self.worker_thread is None or not self.worker_thread.is_alive():
+            self.worker_thread = threading.Thread(target=self._poll_worker, daemon=True)
+            self.worker_thread.start()
+        if self.ui_job:
+            self.after_cancel(self.ui_job)
+        self._schedule_ui_refresh()
+
+    def on_hide(self):
+        self.polling_active = False
+        if self.ui_job:
+            self.after_cancel(self.ui_job)
+            self.ui_job = None
+
+    def _poll_worker(self):
+        while self.polling_active:
+            lvl = self.current_level
+            self.controller.poll_active_level_once(
+                lvl,
+                stop_check=lambda: (not self.polling_active or self.current_level != lvl),
+                on_slot_updated=self._update_rack_in_place
+            )
+            # Short sleep between full level scans so each active canister updates ~1x/sec
+            for _ in range(10):
+                if not self.polling_active:
+                    break
+                time.sleep(0.1)
+
+    def _schedule_ui_refresh(self):
+        if not self.polling_active:
+            return
+        self._update_rack_in_place()
+        self.ui_job = self.after(1000, self._schedule_ui_refresh)
+
+    def switch_level(self, level):
+        self.current_level = level
+        for w in self.tab_holder.winfo_children():
+            w.destroy()
+        create_level_tabs(self.tab_holder, self.current_level, self.switch_level).pack()
+        self.update_idletasks()
+        self._update_rack_in_place()
+
+    def _update_rack_in_place(self):
+        if not self.polling_active:
+            return
+
+        for loc in range(1, SLOTS_PER_LEVEL + 1):
+            w_dict = self.slot_widgets.get(loc)
+            if not w_dict:
+                continue
+
+            name, data = self.controller.get_spice_at(self.current_level, loc)
+            empty = is_empty_name(name)
+            s_key = slot_sensor_key(self.current_level, loc)
+            is_cal = self.controller.is_sensor_calibrated(s_key)
+
+            weight = 0.0 if (empty or not is_cal) else float(data.get("weight", 0.0))
+            pct = 0.0 if (empty or not is_cal) else min(100.0, (weight / self.controller.max_capacity) * 100.0)
+
+            canvas = w_dict["canvas"]
+            bar_id = w_dict["bar_id"]
+            h = canvas.winfo_height()
+            w = canvas.winfo_width()
+            if h <= 1:
+                h = 170
+            if w <= 1:
+                w = 60
 
             bar_color = "#333333" if (empty or not is_cal) else (ALERT_COLOR if pct < 20 else SUCCESS_COLOR)
-            h = 170
-            fill_h = h * (pct / 100.0)
-            canvas.create_rectangle(0, h - fill_h, 80, h, fill=bar_color, outline="")
+            fill_h = int(h * (pct / 100.0))
+
+            # Update existing rectangle coordinates and color in-place
+            canvas.coords(bar_id, 0, h - fill_h, w, h)
+            canvas.itemconfig(bar_id, fill=bar_color)
 
             if empty:
                 info_text = "0g\n(EMPTY)"
@@ -2335,18 +2500,337 @@ class CapacityView(tk.Frame):
                 info_text = f"{weight:.1f}g\n({pct:.0f}%)"
 
             display_name = "EMPTY" if empty else name
-            tk.Label(col, text=info_text, font=("Helvetica", 8), bg=CARD_COLOR, fg=TEXT_MUTED).pack()
-            tk.Label(col, text=display_name, font=("Helvetica", 8, "bold"), bg=CARD_COLOR, fg=TEXT_COLOR, wraplength=62).pack(side="bottom")
+            w_dict["info_lbl"].config(text=info_text)
+            w_dict["name_lbl"].config(text=display_name)
 
     def on_refresh_sensors(self):
         self.refresh_btn.config(state="disabled", text="Polling...")
-        self.controller.refresh_all_canister_weights_async(
+        self.controller.refresh_level_weights_async(
+            self.current_level,
             on_complete=lambda: (
                 self.controller.save_config(),
                 self.refresh_btn.config(state="normal", text="Refresh Sensors"),
-                self._render_rack()
+                self._update_rack_in_place()
             )
         )
+
+class MotorPurgeModal(tk.Frame):
+    """
+    Touch-friendly modal overlay for purging/cleaning and testing motors
+    through the Level Flip-Flop Shift Register (TOKEN/PULSE/CNT_RST) and
+    3-bit DEMUX (MUX_B0..B2).
+    """
+    def __init__(self, parent, controller):
+        root = parent.winfo_toplevel()
+        super().__init__(root, bg="#000000")
+        self.parent = parent
+        self.controller = controller
+
+        self.selected_level = 1
+        self.selected_slot = 1
+        self.is_running = False
+        self.cancel_requested = False
+        self.use_rumble_var = tk.BooleanVar(value=True)
+
+        self.place(x=0, y=0, relwidth=1.0, relheight=1.0)
+        self.tkraise()
+
+        # --- Top Bar ---
+        top_bar = tk.Frame(self, bg="#1A1A1A", padx=12, pady=8)
+        top_bar.pack(fill="x", padx=10, pady=(10, 4))
+
+        tk.Label(
+            top_bar, text="Purge / Clean Motors (Flip-Flop + DEMUX Control)",
+            font=FONT_SUBHEADER, bg="#1A1A1A", fg=ACCENT_COLOR
+        ).pack(side="left")
+
+        self.close_btn = tk.Button(
+            top_bar, text="Close", font=FONT_BTN, bg="#455A64", fg="white",
+            relief="flat", width=8, command=self.close_modal
+        )
+        self.close_btn.pack(side="right")
+
+        # --- Main Card ---
+        body = tk.Frame(self, bg=CARD_COLOR, bd=2, relief="ridge", padx=12, pady=8)
+        body.pack(fill="both", expand=True, padx=10, pady=(2, 10))
+
+        # 1. Level Selector (Flip-Flop Shift Register)
+        lvl_row = tk.Frame(body, bg=CARD_COLOR)
+        lvl_row.pack(fill="x", pady=4)
+        tk.Label(
+            lvl_row, text="Flip-Flop Level:", font=FONT_BTN,
+            bg=CARD_COLOR, fg=TEXT_MUTED, width=14, anchor="w"
+        ).pack(side="left")
+
+        self.lvl_btns = {}
+        for lvl in range(1, NUM_LEVELS + 1):
+            b = tk.Button(
+                lvl_row, text=f"Level {lvl}", font=FONT_BTN, relief="flat", pady=5,
+                command=lambda l=lvl: self.select_target(l, self.selected_slot)
+            )
+            b.pack(side="left", padx=4, expand=True, fill="x")
+            self.lvl_btns[lvl] = b
+
+        # 2. Slot Selector (3-Bit DEMUX 000..111)
+        slot_row = tk.Frame(body, bg=CARD_COLOR)
+        slot_row.pack(fill="x", pady=4)
+        tk.Label(
+            slot_row, text="DEMUX Slot:", font=FONT_BTN,
+            bg=CARD_COLOR, fg=TEXT_MUTED, width=14, anchor="w"
+        ).pack(side="left")
+
+        self.slot_btns = {}
+        for s in range(1, SLOTS_PER_LEVEL + 1):
+            b = tk.Button(
+                slot_row, text=f"S{s}", font=FONT_BTN, relief="flat", pady=5,
+                command=lambda loc=s: self.select_target(self.selected_level, loc)
+            )
+            b.pack(side="left", padx=2, expand=True, fill="x")
+            self.slot_btns[s] = b
+
+        # 3. Selected Slot & Hardware Routing Status Box
+        info_box = tk.Frame(body, bg="#161616", padx=10, pady=8)
+        info_box.pack(fill="x", pady=6)
+
+        self.target_info_lbl = tk.Label(
+            info_box, text="", font=FONT_SUBHEADER, bg="#161616", fg=TEXT_COLOR, anchor="w"
+        )
+        self.target_info_lbl.pack(fill="x")
+
+        self.hw_route_lbl = tk.Label(
+            info_box, text="", font=FONT_BODY, bg="#161616", fg=TEXT_MUTED, anchor="w"
+        )
+        self.hw_route_lbl.pack(fill="x", pady=(2, 0))
+
+        # Rumble toggle option during purge
+        opt_row = tk.Frame(body, bg=CARD_COLOR)
+        opt_row.pack(fill="x", pady=2)
+        tk.Checkbutton(
+            opt_row, text="Activate Rumble Agitator (GPIO 21) during purge",
+            variable=self.use_rumble_var, font=FONT_BTN,
+            bg=CARD_COLOR, fg=TEXT_COLOR, selectcolor="#2A2A2A",
+            activebackground=CARD_COLOR, activeforeground=ACCENT_COLOR
+        ).pack(side="left")
+
+        # 4. Action Buttons (Single Slot vs Batch Purge)
+        actions_grid = tk.Frame(body, bg=CARD_COLOR)
+        actions_grid.pack(fill="both", expand=True, pady=6)
+
+        self.spin_1rev_btn = tk.Button(
+            actions_grid, text="Purge Selected Slot\n(1 Rev / 4096 Steps)",
+            font=FONT_BTN, bg=ACCENT_COLOR, fg="white", relief="flat",
+            command=lambda: self.start_single_slot_purge(steps=4096)
+        )
+        self.spin_1rev_btn.grid(row=0, column=0, padx=5, pady=4, sticky="nsew")
+
+        self.spin_continuous_btn = tk.Button(
+            actions_grid, text="Continuous Purge Selected\n(Run Until Stopped)",
+            font=FONT_BTN, bg="#2E7D32", fg="white", relief="flat",
+            command=self.start_continuous_slot_purge
+        )
+        self.spin_continuous_btn.grid(row=0, column=1, padx=5, pady=4, sticky="nsew")
+
+        self.purge_active_btn = tk.Button(
+            actions_grid, text="Purge All Active Spices\n(1 Rev Each Sequentially)",
+            font=FONT_BTN, bg="#37474F", fg="white", relief="flat",
+            command=lambda: self.start_sequential_purge(only_active=True)
+        )
+        self.purge_active_btn.grid(row=1, column=0, padx=5, pady=4, sticky="nsew")
+
+        self.purge_level_btn = tk.Button(
+            actions_grid, text="Purge Entire Selected Level\n(Slots 1–8 Sequentially)",
+            font=FONT_BTN, bg="#37474F", fg="white", relief="flat",
+            command=lambda: self.start_sequential_purge(only_active=False, single_level=self.selected_level)
+        )
+        self.purge_level_btn.grid(row=1, column=1, padx=5, pady=4, sticky="nsew")
+
+        actions_grid.grid_columnconfigure(0, weight=1)
+        actions_grid.grid_columnconfigure(1, weight=1)
+        actions_grid.grid_rowconfigure(0, weight=1)
+        actions_grid.grid_rowconfigure(1, weight=1)
+
+        # 5. Stop / Emergency Cancel Button
+        self.stop_btn = tk.Button(
+            body, text="STOP MOTOR & CLEAR FLIP-FLOPS", font=FONT_BTN,
+            bg=ALERT_COLOR, fg="white", relief="flat", height=2,
+            state="disabled", command=self.stop_purge
+        )
+        self.stop_btn.pack(fill="x", pady=(4, 0))
+
+        self.select_target(1, 1)
+
+    def select_target(self, level, slot):
+        if self.is_running:
+            return
+        self.selected_level = level
+        self.selected_slot = slot
+
+        for l, btn in self.lvl_btns.items():
+            btn.config(bg=ACCENT_COLOR if l == level else "#2A2A2A", fg="white")
+
+        for s, btn in self.slot_btns.items():
+            name, _ = self.controller.get_spice_at(level, s)
+            has_spice = not is_empty_name(name)
+            if s == slot:
+                bg = ACCENT_COLOR
+            elif has_spice:
+                bg = "#37474F"
+            else:
+                bg = "#2A2A2A"
+            btn.config(bg=bg, fg="white")
+
+        name, _ = self.controller.get_spice_at(level, slot)
+        disp_name = "EMPTY" if is_empty_name(name) else name
+        demux_bits = f"{slot - 1:03b}"
+
+        self.target_info_lbl.config(
+            text=f"Selected Target: Level {level}, Slot {slot} ({disp_name})"
+        )
+        self.hw_route_lbl.config(
+            text=f"Flip-Flop Shift: {level} Pulse(s) | DEMUX (B2 B1 B0): {demux_bits}"
+        )
+        self.purge_level_btn.config(
+            text=f"Purge All on Level {level}\n(Slots 1–8 Sequentially)"
+        )
+
+    def _set_running_ui(self, running):
+        self.is_running = running
+        btn_state = "disabled" if running else "normal"
+        self.spin_1rev_btn.config(state=btn_state)
+        self.spin_continuous_btn.config(state=btn_state)
+        self.purge_active_btn.config(state=btn_state)
+        self.purge_level_btn.config(state=btn_state)
+        self.close_btn.config(state=btn_state)
+        self.stop_btn.config(state="normal" if running else "disabled")
+
+    def start_single_slot_purge(self, steps=4096):
+        if self.is_running:
+            return
+        self.cancel_requested = False
+        self._set_running_ui(True)
+        lvl = self.selected_level
+        loc = self.selected_slot
+        use_rumble = self.use_rumble_var.get()
+        demux_bits = f"{loc - 1:03b}"
+
+        self.target_info_lbl.config(
+            text=f"Purging Level {lvl}, Slot {loc} (1 Revolution)...", fg=ACCENT_COLOR
+        )
+        self.hw_route_lbl.config(
+            text=f"Active Route -> Flip-Flop: Level {lvl} | DEMUX: {demux_bits} | Rumble: {'ON' if use_rumble else 'OFF'}"
+        )
+
+        def _worker():
+            try:
+                stepperMotor.clear_stop()
+                spice_backend.select_hardware_slot(lvl, loc)
+                time.sleep(0.05)
+                if use_rumble:
+                    spice_backend.set_rumble(True)
+                stepperMotor.rotate_motor(steps, delay=0.0012)
+            finally:
+                spice_backend.stop_dispensing_hardware()
+                self.after(0, self._on_purge_finished)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def start_continuous_slot_purge(self):
+        if self.is_running:
+            return
+        self.cancel_requested = False
+        self._set_running_ui(True)
+        lvl = self.selected_level
+        loc = self.selected_slot
+        use_rumble = self.use_rumble_var.get()
+        demux_bits = f"{loc - 1:03b}"
+
+        self.target_info_lbl.config(
+            text=f"Continuous Purge Running on Level {lvl}, Slot {loc}...", fg=SUCCESS_COLOR
+        )
+        self.hw_route_lbl.config(
+            text=f"Active Route -> Flip-Flop: Level {lvl} | DEMUX: {demux_bits} | Tap STOP below when done"
+        )
+
+        def _worker():
+            stepperMotor.clear_stop()
+            spice_backend.select_hardware_slot(lvl, loc)
+            time.sleep(0.05)
+            if use_rumble:
+                spice_backend.set_rumble(True)
+            stepperMotor.start_continuous(delay=0.0012)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def start_sequential_purge(self, only_active=True, single_level=None):
+        if self.is_running:
+            return
+
+        slots_to_purge = []
+        levels = [single_level] if single_level else range(1, NUM_LEVELS + 1)
+        for lvl in levels:
+            for loc in range(1, SLOTS_PER_LEVEL + 1):
+                name, _ = self.controller.get_spice_at(lvl, loc)
+                if not only_active or not is_empty_name(name):
+                    slots_to_purge.append((lvl, loc, "EMPTY" if is_empty_name(name) else name))
+
+        if not slots_to_purge:
+            messagebox.showinfo("No Active Spices", "No active spices found to purge.")
+            return
+
+        self.cancel_requested = False
+        self._set_running_ui(True)
+        use_rumble = self.use_rumble_var.get()
+
+        def _seq_worker():
+            try:
+                for idx, (lvl, loc, disp_name) in enumerate(slots_to_purge, start=1):
+                    if self.cancel_requested:
+                        break
+                    demux_bits = f"{loc - 1:03b}"
+                    self.after(0, lambda l=lvl, s=loc, n=disp_name, i=idx, tot=len(slots_to_purge), b=demux_bits: (
+                        self.target_info_lbl.config(
+                            text=f"Purging [{i}/{tot}]: Level {l}, Slot {s} ({n})", fg=ACCENT_COLOR
+                        ),
+                        self.hw_route_lbl.config(
+                            text=f"Flip-Flop Token: Level {l} | DEMUX (B2 B1 B0): {b}"
+                        )
+                    ))
+                    stepperMotor.clear_stop()
+                    spice_backend.select_hardware_slot(lvl, loc)
+                    time.sleep(0.06)
+                    if use_rumble:
+                        spice_backend.set_rumble(True)
+                    stepperMotor.rotate_motor(4096, delay=0.0012)
+                    spice_backend.set_rumble(False)
+                    time.sleep(0.15)
+            finally:
+                spice_backend.stop_dispensing_hardware()
+                self.after(0, self._on_purge_finished)
+
+        threading.Thread(target=_seq_worker, daemon=True).start()
+
+    def stop_purge(self):
+        self.cancel_requested = True
+        self.stop_btn.config(state="disabled", text="STOPPING...")
+
+        def _stop_worker():
+            spice_backend.stop_dispensing_hardware()
+            self.after(0, self._on_purge_finished)
+
+        threading.Thread(target=_stop_worker, daemon=True).start()
+
+    def _on_purge_finished(self):
+        self.stop_btn.config(text="STOP MOTOR & CLEAR FLIP-FLOPS")
+        self._set_running_ui(False)
+        self.target_info_lbl.config(fg=TEXT_COLOR)
+        self.select_target(self.selected_level, self.selected_slot)
+
+    def close_modal(self):
+        if self.is_running:
+            return
+        spice_backend.stop_dispensing_hardware()
+        self.place_forget()
+        self.destroy()
 
 
 # --- Settings View ---
@@ -2375,8 +2859,8 @@ class SettingsView(tk.Frame):
                                          command=self.handle_refresh_weights)
         self.refresh_all_btn.grid(row=0, column=1, padx=8, pady=6, sticky="nsew")
 
-        tk.Button(grid, text="Purge / Clean Motors\n(Spin 1 Rev)", font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_COLOR,
-                  command=self.test_stepper_motor).grid(row=1, column=0, padx=8, pady=6, sticky="nsew")
+        tk.Button(grid, text="Purge / Clean Motors\n(Flip-Flop + DEMUX Selector)", font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_COLOR,
+                  command=self.open_motor_purge_modal).grid(row=1, column=0, padx=8, pady=6, sticky="nsew")
 
         tk.Button(grid, text="System Info (Pi Diagnostics)", font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_COLOR,
                   command=lambda: messagebox.showinfo(
@@ -2391,8 +2875,8 @@ class SettingsView(tk.Frame):
         tk.Button(grid, text="Read & Calibrate Weight Sensors\n(Main Cup / Canister MUX)", font=FONT_BTN, bg=CARD_COLOR, fg=ACCENT_COLOR,
                   command=lambda: controller.show_frame("LoadCellDebugView")).grid(row=2, column=0, padx=8, pady=6, sticky="nsew")
 
-        tk.Button(grid, text="Test Stepper Motor\n(Spin 1 Rev)", font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_COLOR,
-                  command=self.test_stepper_motor).grid(row=2, column=1, padx=8, pady=6, sticky="nsew")
+        tk.Button(grid, text="Test Stepper Motor\n(Select Level & DEMUX Slot)", font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_COLOR,
+                  command=self.open_motor_purge_modal).grid(row=2, column=1, padx=8, pady=6, sticky="nsew")
 
         self.rumble_btn = tk.Button(
             grid,
@@ -2445,10 +2929,11 @@ class SettingsView(tk.Frame):
             )
         )
 
-    def test_stepper_motor(self):
-        messagebox.showinfo("Motor Test", "Spinning stepper motor smoothly for one revolution...")
-        spice_backend.run_motor_test()
-
+    def open_motor_purge_modal(self):
+        spice_backend.set_rumble(False)
+        self.update_rumble_btn_ui()
+        MotorPurgeModal(self, self.controller)
+        
 
 # --- Load Cell Debug, Multi-Sensor Reader & Known-Weight Calibration View (Threaded) ---
 class LoadCellDebugView(tk.Frame):
@@ -2849,7 +3334,6 @@ class LoadCellDebugView(tk.Frame):
 def on_closing_app():
     spice_backend.cleanup_gpio()
     app.destroy()
-
 
 if __name__ == "__main__":
     app = SpiceApp()

@@ -303,3 +303,24 @@ def cleanup_gpio():
 def run_motor_test():
     """Runs the stepper motor for 4096 steps (1 revolution) smoothly in a background thread."""
     threading.Thread(target=lambda: rotate_motor(4096, delay=0.0012), daemon=True).start()
+
+def run_slot_motor_test(level=1, location=1, steps=4096, use_rumble=False, on_complete=None):
+    """
+    Routes the flip-flop token to `level` (1..3) and sets the 3-bit DEMUX to
+    `location` (1..8), spins the stepper motor for `steps` (4096 = 1 rev),
+    and deactivates the hardware slots when finished.
+    """
+    def _worker():
+        try:
+            clear_stop()
+            select_hardware_slot(level, location)
+            time.sleep(0.05)
+            if use_rumble:
+                set_rumble(True)
+            rotate_motor(steps, delay=0.0012)
+        finally:
+            stop_dispensing_hardware()
+            if on_complete:
+                on_complete()
+
+    threading.Thread(target=_worker, daemon=True).start()
