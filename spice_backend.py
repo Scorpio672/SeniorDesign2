@@ -30,7 +30,7 @@ CNT_RST = 24      # GPIO 24 (Physical 18)
 
 # 1-of-8 MUX Selector Pins & Agitator/Rumble
 MUX_B0 = 25       # GPIO 25 (Physical 22) - LSB
-MUX_B1 = 1        # GPIO 1  (Physical 28)
+MUX_B1 = 8        # GPIO 1  (Physical 24)
 MUX_B2 = 6        # GPIO 6  (Physical 31) - MSB
 RUMBLE = 21       # GPIO 21 (Physical 40)
 
@@ -56,7 +56,7 @@ def init_hardware():
         lgpio.gpio_claim_output(h, SCK_PIN, 0)
         lgpio.gpio_claim_output(h, TOKEN, 0)
         lgpio.gpio_claim_output(h, PULSE, 0)
-        lgpio.gpio_claim_output(h, CNT_RST, 0)
+        lgpio.gpio_claim_output(h, CNT_RST, 1)
         lgpio.gpio_claim_output(h, MUX_B0, 0)
         lgpio.gpio_claim_output(h, MUX_B1, 0)
         lgpio.gpio_claim_output(h, MUX_B2, 0)
@@ -78,9 +78,9 @@ def reset_level_shift_register():
     with _gpio_lock:
         lgpio.gpio_write(h, TOKEN, 0)
         lgpio.gpio_write(h, PULSE, 0)
-        lgpio.gpio_write(h, CNT_RST, 1)
-        time.sleep(0.001)
         lgpio.gpio_write(h, CNT_RST, 0)
+        time.sleep(0.001)
+        lgpio.gpio_write(h, CNT_RST, 1)
         time.sleep(0.001)
 
 def set_rumble(active=False):
@@ -129,10 +129,12 @@ def reset_hx711_bus():
     lgpio.gpio_write(h, SCK_PIN, 0)
 
 
-def select_hardware_slot(level, location):
+def select_hardware_slot(level, location, reset_sck=True):
     """
     Activates the specified level (1..3) via the token shift-register flip-flops
     and selects the canister location (1..8) via the 3-bit MUX selector pins.
+    Only resets the shared SCK bus if reset_sck=True (kept False during bottom-cup
+    dispensing so the BASE HX711 is never power-cycled mid-blend).
     """
     mux_val = max(0, min(7, location - 1))
     b0 = (mux_val >> 0) & 1
@@ -171,9 +173,9 @@ def select_hardware_slot(level, location):
                 lgpio.gpio_write(h, PULSE, 0)
                 time.sleep(0.001)
 
-            # 5. Reset shared SCK bus so the newly routed HX711 wakes cleanly
-            reset_hx711_bus()
-
+            # 5. Only reset shared SCK bus when reading MUX_DT_PIN, NOT when using BASE_DT_PIN
+            if reset_sck:
+                reset_hx711_bus()
 
 def read_hx711(dt_pin=BASE_DT_PIN, timeout=0.5):
     """
@@ -201,7 +203,7 @@ def read_hx711(dt_pin=BASE_DT_PIN, timeout=0.5):
                 # Pulse HIGH
                 lgpio.gpio_write(h, SCK_PIN, 1)
                 i = 0
-                while i < 10:
+                while i < 20:
                     i += 1
 
                 # Read Data while SCK is HIGH

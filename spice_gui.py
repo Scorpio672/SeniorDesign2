@@ -388,6 +388,24 @@ class SpiceApp(tk.Tk):
             )
             return self.raw_to_grams(raw, s_key)
 
+    def read_base_cup_unclamped_grams(self, readings=2):
+        """
+        Reads the bottom cup (BASE_DT_PIN) and converts to grams WITHOUT clamping
+        at 0.0. Returns None if the HX711 read timed out or returned 0 so the
+        dispensing loop ignores dropped packets instead of spiking the weight.
+        """
+        if not self.is_sensor_calibrated("BASE"):
+            return None
+        raw = spice_backend.read_base_cup(readings=readings)
+        if raw == 0:
+            return None
+        cal = self.get_sensor_calibration("BASE")
+        offset = cal.get("offset", 0.0)
+        scale = cal.get("scale", 1.0)
+        if abs(scale) < 1e-6:
+            return None
+        return round((raw - offset) / scale, 2)
+
     def refresh_canister_weight(self, level, location):
         """
         Updates a single canister's weight from its load cell.
@@ -1781,7 +1799,7 @@ class SeasoningRatiosView(tk.Frame):
         self.controller.show_frame("SeasoningsView")
 
 
-# --- Dispense Prep View (Threaded Sensor Verification) ---
+# --- Dispense Prep View (Bottom-Cup Driven Verification) ---
 class DispensePrepView(tk.Frame):
     def __init__(self, parent, controller):
         super().__init__(parent, bg=BG_COLOR)
@@ -1836,26 +1854,20 @@ class DispensePrepView(tk.Frame):
         self.update_label()
         self.error_lbl.config(text="")
 
+        base_cal_ok = self.controller.is_sensor_calibrated("BASE")
+        base_status = "Calibrated" if base_cal_ok else "UNCALIBRATED (Calibrate Main Cup in Settings!)"
+
         if not self.controller.selected_is_seasoning and item in self.controller.spices:
             d = self.controller.spices[item]
-            s_key = slot_sensor_key(d["level"], d["location"])
-            cal_txt = "" if self.controller.is_sensor_calibrated(s_key) else " [UNCALIBRATED -> 0g]"
             self.loc_lbl.config(
-                text=f"Sensor Weight: {d['weight']:.1f}g{cal_txt} (Level {d['level']}, Slot {d['location']})"
+                text=f"Slot: Level {d['level']}, Slot {d['location']} | Bottom Cup Sensor: {base_status}"
             )
-
-            def _refresh_single():
-                self.controller.refresh_canister_weight(d["level"], d["location"])
-                spice_backend.deactivate_hardware_slots()
-                self.after(0, lambda: self.loc_lbl.config(
-                    text=f"Sensor Weight: {d['weight']:.1f}g{cal_txt} (Level {d['level']}, Slot {d['location']})"
-                ))
-
-            threading.Thread(target=_refresh_single, daemon=True).start()
         else:
             blend = self.controller.seasonings.get(item, {})
-            ing_list = [f"{s_name} ({int(ratio * 100)}%)" for s_name, ratio in blend.items()]
-            self.loc_lbl.config(text="Recipe Ingredients: " + ", ".join(ing_list))
+            ing_list = [f"{s_name} ({int(round(ratio * 100))}%)" for s_name, ratio in blend.items()]
+            self.loc_lbl.config(
+                text="Recipe: " + ", ".join(ing_list) + f"\nBottom Cup Sensor: {base_status}"
+            )
 
             missing = self.controller.get_missing_ingredients(item)
             if missing:
@@ -1887,48 +1899,40 @@ class DispensePrepView(tk.Frame):
             return
         self.verifying = True
         self.error_lbl.config(text="")
-        self.dispense_btn.config(state="disabled", text="CHECKING SENSORS...")
+        self.dispense_btn.config(state="disabled", text="PREPARING...")
         target_grams = self.grams
 
         def _verify_worker():
+            # Require the bottom cup sensor to be calibrated when hardware is connected
+            if spice_backend.HW_CONNECTED and not self.controller.is_sensor_calibrated("BASE"):
+                self.after(0, lambda: self._finish_verify(
+                    error="Main Dispensing Cup (BASE) sensor is not calibrated! Please calibrate it in Settings."
+                ))
+                return
+
             if not self.controller.selected_is_seasoning:
                 spice_name = self.controller.selected_item
                 loaded_key = self.controller.get_loaded_spice_key(spice_name)
                 if not loaded_key:
-                    self.after(0, lambda: self._finish_verify(error=f"Missing Ingredient: {spice_name} is not loaded on the rack!"))
-                    return
-                d = self.controller.spices[loaded_key]
-                avail = self.controller.refresh_canister_weight(d["level"], d["location"])
-                spice_backend.deactivate_hardware_slots()
-                if avail < target_grams:
                     self.after(0, lambda: self._finish_verify(
-                        error=f"Insufficient {loaded_key}: Needs {target_grams:.1f}g, sensor reads {avail:.1f}g!"
+                        error=f"Missing Ingredient: {spice_name} is not loaded on the rack!"
                     ))
                     return
-                self.after(0, lambda: self._finish_verify(targets={loaded_key: target_grams}))
+                self.after(0, lambda: self._finish_verify(targets={loaded_key: round(target_grams, 2)}))
                 return
 
-            blend = self.controller.seasonings[self.controller.selected_item]
+            # Seasoning Blend: resolve all ingredients and compute target grams per spice
+            blend = self.controller.seasonings.get(self.controller.selected_item, {})
             missing_ingredients = []
-            insufficient_ingredients = []
             resolved_targets = {}
 
             for ingredient_name, ratio in blend.items():
-                needed = target_grams * ratio
+                needed = round(target_grams * float(ratio), 2)
                 loaded_key = self.controller.get_loaded_spice_key(ingredient_name)
                 if not loaded_key:
                     missing_ingredients.append(ingredient_name)
-                else:
-                    d = self.controller.spices[loaded_key]
-                    avail = self.controller.refresh_canister_weight(d["level"], d["location"])
-                    if avail < needed:
-                        insufficient_ingredients.append(
-                            f"{loaded_key} (needs {needed:.1f}g, sensor reads {avail:.1f}g)"
-                        )
-                    else:
-                        resolved_targets[loaded_key] = needed
-
-            spice_backend.deactivate_hardware_slots()
+                elif needed > 0:
+                    resolved_targets[loaded_key] = needed
 
             if missing_ingredients:
                 self.after(0, lambda: self._finish_verify(
@@ -1936,9 +1940,9 @@ class DispensePrepView(tk.Frame):
                 ))
                 return
 
-            if insufficient_ingredients:
+            if not resolved_targets:
                 self.after(0, lambda: self._finish_verify(
-                    error=f"Cannot Dispense — Insufficient Ingredient(s): {', '.join(insufficient_ingredients)}"
+                    error="Cannot Dispense — Blend has no valid ingredient targets."
                 ))
                 return
 
@@ -1956,13 +1960,18 @@ class DispensePrepView(tk.Frame):
         self.controller.show_frame("DispensingProgressView")
 
 
-# --- Closed-Loop Sensor & Continuous Stepper Motor Dispensing View ---
+# --- Closed-Loop Bottom-Cup Sensor & Continuous Stepper Motor Dispensing View ---
 class DispensingProgressView(tk.Frame):
     def __init__(self, parent, controller):
         super().__init__(parent, bg=BG_COLOR)
         self.controller = controller
-        self.bars = []
+        self.bars = {}
+        self.progress_state = {}
+        self.active_spice = None
+        self.current_cup_g = 0.0
         self.cancel_requested = False
+        self.dispense_running = False
+        self.ui_job = None
 
         self.status_title = tk.Label(self, text="Dispensing in Progress...", font=FONT_HEADER, bg=BG_COLOR, fg=ACCENT_COLOR)
         self.status_title.pack(pady=6)
@@ -1979,19 +1988,27 @@ class DispensingProgressView(tk.Frame):
 
     def on_show(self):
         self.cancel_requested = False
+        self.dispense_running = True
+        self.active_spice = None
+        self.current_cup_g = 0.0
         stepperMotor.clear_stop()
         self.cancel_btn.config(state="normal", text="CANCEL DISPENSING (STOP MOTORS)")
+
+        if self.ui_job:
+            self.after_cancel(self.ui_job)
+            self.ui_job = None
 
         for w in self.bar_container.winfo_children():
             w.destroy()
         self.bars.clear()
+        self.progress_state.clear()
 
         queue_keys = list(self.controller.active_dispense_targets.keys())
 
         for spice_name in queue_keys:
             data = self.controller.spices[spice_name]
             lvl, loc = data["level"], data["location"]
-            needed = self.controller.active_dispense_targets[spice_name]
+            needed = float(self.controller.active_dispense_targets[spice_name])
 
             col = tk.Frame(self.bar_container, bg=CARD_COLOR, padx=6, pady=6)
             col.pack(side="left", fill="both", expand=True, padx=4)
@@ -2003,120 +2020,222 @@ class DispensingProgressView(tk.Frame):
             name_lbl = tk.Label(col, text=lbl_text, font=("Helvetica", 10, "bold"), bg=CARD_COLOR, fg=TEXT_COLOR, wraplength=110)
             name_lbl.pack(side="bottom")
 
-            self.bars.append({"spice": spice_name, "canvas": canvas, "label": name_lbl})
-            self.draw_progress(canvas, 0.0, active=False)
+            self.bars[spice_name] = {
+                "canvas": canvas,
+                "label": name_lbl,
+                "level": lvl,
+                "location": loc,
+                "target": needed
+            }
+            self.progress_state[spice_name] = {
+                "dispensed": 0.0,
+                "pct": 0.0,
+                "status": "pending"  # "pending", "active", "done"
+            }
 
+        # Force layout calculation so canvas width/height are > 1 immediately
+        self.update_idletasks()
+        for spice_name in queue_keys:
+            self.draw_progress(spice_name)
+
+        # Start periodic UI refresh on the main thread (every 80ms)
+        self._ui_refresh_loop()
+
+        # Start hardware dispensing worker thread
         threading.Thread(target=self._dispense_worker, args=(queue_keys,), daemon=True).start()
 
-    def get_bar_for_spice(self, spice_name):
-        for b in self.bars:
-            if b["spice"] == spice_name:
-                return b
-        return None
+    def draw_progress(self, spice_name):
+        bar = self.bars.get(spice_name)
+        state = self.progress_state.get(spice_name)
+        if not bar or not state:
+            return
 
-    def draw_progress(self, canvas, percentage, active=True):
+        canvas = bar["canvas"]
         canvas.delete("all")
-        h = canvas.winfo_height() or 200
-        w = canvas.winfo_width() or 100
-        color = ACCENT_COLOR if active else "#444"
 
-        fill_h = h * (max(0.0, min(100.0, percentage)) / 100.0)
-        canvas.create_rectangle(0, h - fill_h, w, h, fill=color, outline="")
+        h = canvas.winfo_height()
+        w = canvas.winfo_width()
+        if h <= 1:
+            h = 200
+        if w <= 1:
+            w = 100
+
+        pct = max(0.0, min(100.0, state["pct"]))
+        if state["status"] == "done":
+            color = SUCCESS_COLOR
+        elif state["status"] == "active":
+            color = ACCENT_COLOR
+        else:
+            color = "#444444"
+
+        fill_h = int(h * (pct / 100.0))
+        if fill_h > 0:
+            canvas.create_rectangle(0, h - fill_h, w, h, fill=color, outline="")
+
+        # Draw percentage text centered on the bar
+        canvas.create_text(
+            w // 2, h // 2,
+            text=f"{int(round(pct))}%",
+            fill="white",
+            font=FONT_SUBHEADER
+        )
+
+        bar["label"].config(
+            text=f"{spice_name}\nL{bar['level']} - Slot {bar['location']}\n({state['dispensed']:.1f} / {bar['target']:.1f}g)"
+        )
+
+    def _ui_refresh_loop(self):
+        if self.cancel_requested:
+            return
+
+        # Redraw all bars from latest shared state
+        for spice_name in self.bars:
+            self.draw_progress(spice_name)
+
+        # Update header title and subtitle for the currently active spice
+        if self.active_spice and self.active_spice in self.bars:
+            bar = self.bars[self.active_spice]
+            st = self.progress_state[self.active_spice]
+            lvl, loc = bar["level"], bar["location"]
+            self.status_title.config(
+                text=f"Dispensing {self.active_spice}: {st['dispensed']:.1f}g / {bar['target']:.1f}g"
+            )
+            self.hw_subtitle.config(
+                text=f"Bottom Cup: {self.current_cup_g:.1f}g | Level {lvl} Token | MUX Slot {loc} (Binary {loc-1:03b})"
+            )
+
+        if self.dispense_running:
+            self.ui_job = self.after(80, self._ui_refresh_loop)
 
     def _dispense_worker(self, queue_keys):
         """
-        Runs the stepper motor continuously in its own high-priority loop while
-        this worker thread polls the HX711 weight sensors in parallel without
-        pausing the motor or blocking the Tkinter GUI.
+        Dispenses each spice in queue_keys sequentially based on the weight gain
+        measured by the bottom cup (BASE_DT_PIN). Uses cumulative cup weight tracking
+        and switches immediately to the next spice as soon as target_g is reached.
         """
-        use_base_cup = self.controller.is_sensor_calibrated("BASE") and spice_backend.HW_CONNECTED
+        try:
+            # 1. Take the initial empty/starting tare of the bottom cup ONCE before the blend starts
+            cup_tare_g = 0.0
+            if spice_backend.HW_CONNECTED:
+                samples = []
+                for _ in range(5):
+                    val = self.controller.read_base_cup_unclamped_grams(readings=1)
+                    if val is not None:
+                        samples.append(val)
+                    if len(samples) >= 3:
+                        break
+                    time.sleep(0.04)
+                if samples:
+                    samples.sort()
+                    cup_tare_g = samples[len(samples) // 2]
 
-        for spice_name in queue_keys:
-            if self.cancel_requested or stepperMotor.is_stopped():
-                break
+            self.current_cup_g = cup_tare_g
+            cumulative_dispensed_prior = 0.0
 
-            target_g = self.controller.active_dispense_targets[spice_name]
-            data = self.controller.spices[spice_name]
-            lvl, loc = data["level"], data["location"]
+            for idx, spice_name in enumerate(queue_keys):
+                if self.cancel_requested:
+                    break
 
-            # 1. Select canister level & MUX slot once before starting motor
-            spice_backend.select_hardware_slot(lvl, loc)
-            time.sleep(0.04)
+                target_g = float(self.controller.active_dispense_targets[spice_name])
+                data = self.controller.spices[spice_name]
+                lvl, loc = data["level"], data["location"]
+                initial_canister_weight = data.get("weight", 0.0)
 
-            # 2. Record starting weights before spinning auger
-            start_canister_g = (
-                self.controller.read_sensor_grams(level=lvl, location=loc, readings=2, select_slot=False)
-                if spice_backend.HW_CONNECTED
-                else data["weight"]
-            )
-            start_base_g = (
-                self.controller.read_sensor_grams(is_base=True, readings=2)
-                if use_base_cup
-                else 0.0
-            )
+                self.active_spice = spice_name
+                self.progress_state[spice_name]["status"] = "active"
 
-            dispensed_g = 0.0
-            self.after(0, lambda s=spice_name, t=target_g, l=lvl, c=loc: self._update_header_ui(s, 0.0, t, l, c))
-
-            # 3. Start uninterrupted continuous stepper rotation + rumble agitator
-            spice_backend.set_rumble(True)
-            stepperMotor.start_continuous(delay=0.0012)
-
-            try:
-                while dispensed_g < target_g and not self.cancel_requested and not stepperMotor.is_stopped():
-                    if spice_backend.HW_CONNECTED:
-                        cur_canister_g = self.controller.read_sensor_grams(
-                            level=lvl, location=loc, readings=1, select_slot=False
-                        )
-                        canister_loss = 0.0
-
-                        cur_base_g = self.controller.read_sensor_grams(is_base=True, readings=1)
-                        cup_gain = max(0.0, cur_base_g - start_base_g)
-                        dispensed_g = cup_gain if cup_gain > 0.05 else canister_loss
-
-                        data["weight"] = cur_canister_g
-                    else:
-                        time.sleep(0.1)
-                        step_g = min(0.25, target_g - dispensed_g)
-                        dispensed_g += step_g
-                        data["weight"] = max(0.0, data["weight"] - step_g)
-
-                    pct = min(100.0, (dispensed_g / target_g) * 100.0)
-                    self.after(
-                        0,
-                        lambda s=spice_name, d=dispensed_g, t=target_g, p=pct, l=lvl, c=loc: self._update_bar_ui(s, d, t, p, l, c)
-                    )
-            finally:
+                # 2. Ensure previous motor rotation is completely stopped before switching slots
                 stepperMotor.stop_motor()
                 spice_backend.set_rumble(False)
+                time.sleep(0.08)
 
-        spice_backend.stop_dispensing_hardware()
-        self.controller.save_config()
+                # 3. Route level token & MUX selector to the next spice's slot
+                spice_backend.select_hardware_slot(lvl, loc)
+                # Wait 0.45s so the HX711 finishes its 4-sample settling period after SCK reset
+                time.sleep(0.45 if spice_backend.HW_CONNECTED else 0.05)
 
-        if not self.cancel_requested:
-            self.after(0, self.complete_dispense)
+                # Refresh baseline for THIS spice after slot switch settling
+                spice_start_cup_g = cup_tare_g + cumulative_dispensed_prior
+                if spice_backend.HW_CONNECTED:
+                    settled_val = self.controller.read_base_cup_unclamped_grams(readings=2)
+                    if settled_val is not None:
+                        spice_start_cup_g = settled_val
+                        self.current_cup_g = settled_val
 
-    def _update_header_ui(self, spice_name, dispensed_g, target_g, lvl, loc):
-        if self.cancel_requested:
-            return
-        self.status_title.config(text=f"Dispensing {spice_name}: {dispensed_g:.1f}g / {target_g:.1f}g")
-        self.hw_subtitle.config(
-            text=f"Motor Running Smoothly | Level {lvl} Token | MUX Slot {loc} (Binary {loc-1:03b})"
-        )
+                dispensed_g = 0.0
 
-    def _update_bar_ui(self, spice_name, dispensed_g, target_g, pct, lvl, loc):
-        if self.cancel_requested:
-            return
-        self._update_header_ui(spice_name, dispensed_g, target_g, lvl, loc)
-        bar = self.get_bar_for_spice(spice_name)
-        if bar:
-            self.draw_progress(bar["canvas"], pct, active=True)
-            bar["label"].config(text=f"{spice_name}\nL{lvl} - Slot {loc}\n({dispensed_g:.1f} / {target_g:.1f}g)")
+                # 4. Start continuous stepper rotation + rumble agitator for this spice
+                stepperMotor.clear_stop()
+                spice_backend.set_rumble(True)
+                stepperMotor.start_continuous(delay=0.0012)
 
+                try:
+                    while not self.cancel_requested:
+                        if spice_backend.HW_CONNECTED:
+                            # Use single-sample reads (readings=1) for fast 10Hz responsiveness
+                            reading = self.controller.read_base_cup_unclamped_grams(readings=1)
+                            if reading is None:
+                                time.sleep(0.02)
+                                continue
+
+                            self.current_cup_g = reading
+                            delta_g = round(reading - spice_start_cup_g, 2)
+
+                            # Ignore impossible huge noise spikes (> target_g + 25g)
+                            if delta_g > (target_g + 25.0):
+                                continue
+
+                            # Keep the highest valid dispensed reading seen so vibration dips
+                            # don't prevent the bar from reaching 100% and advancing
+                            if delta_g > dispensed_g:
+                                dispensed_g = delta_g
+                                data["weight"] = max(0.0, round(initial_canister_weight - dispensed_g, 2))
+                        else:
+                            time.sleep(0.1)
+                            step_g = min(0.25, target_g - dispensed_g)
+                            dispensed_g = round(dispensed_g + step_g, 2)
+                            self.current_cup_g = round(spice_start_cup_g + dispensed_g, 2)
+                            data["weight"] = max(0.0, round(initial_canister_weight - dispensed_g, 2))
+
+                        pct = min(100.0, (dispensed_g / target_g) * 100.0) if target_g > 0 else 100.0
+                        self.progress_state[spice_name]["dispensed"] = min(dispensed_g, target_g)
+                        self.progress_state[spice_name]["pct"] = pct
+
+                        # Advance immediately once dispensed_g reaches target_g (within 0.03g float tolerance)
+                        if dispensed_g >= (target_g - 0.03):
+                            break
+                finally:
+                    # Immediately stop motor and agitator so we can switch to the next spice
+                    stepperMotor.stop_motor()
+                    spice_backend.set_rumble(False)
+
+                if not self.cancel_requested:
+                    cumulative_dispensed_prior += target_g
+                    self.progress_state[spice_name]["dispensed"] = target_g
+                    self.progress_state[spice_name]["pct"] = 100.0
+                    self.progress_state[spice_name]["status"] = "done"
+
+                # Brief pause between spices so falling granules settle into the bottom cup
+                if not self.cancel_requested and idx < len(queue_keys) - 1:
+                    time.sleep(0.3)
+
+        except Exception as e:
+            print(f"Error in _dispense_worker: {e}")
+        finally:
+            self.dispense_running = False
+            spice_backend.stop_dispensing_hardware()
+            self.controller.save_config()
+
+            if not self.cancel_requested:
+                self.after(0, self.complete_dispense)
     def cancel_dispense(self):
         if self.cancel_requested:
             return
         self.cancel_requested = True
+        self.dispense_running = False
+        if self.ui_job:
+            self.after_cancel(self.ui_job)
+            self.ui_job = None
         self.cancel_btn.config(state="disabled", text="STOPPING MOTORS...")
 
         def _stop_worker():
@@ -2131,8 +2250,14 @@ class DispensingProgressView(tk.Frame):
         self.controller.show_frame("HomeView")
 
     def complete_dispense(self):
+        if self.ui_job:
+            self.after_cancel(self.ui_job)
+            self.ui_job = None
+        for spice_name in self.bars:
+            self.draw_progress(spice_name)
+        self.update_idletasks()
         self.status_title.config(text="Dispense Complete!")
-        messagebox.showinfo("Success", "Target weight reached! All spices dispensed.")
+        messagebox.showinfo("Success", "Target weight reached on bottom cup! All spices dispensed.")
         self.controller.show_frame("HomeView")
 
 
