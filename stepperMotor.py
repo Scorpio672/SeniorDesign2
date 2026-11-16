@@ -14,8 +14,8 @@ IN3_PIN = 19  # Physical 35
 IN4_PIN = 20  # Physical 38
 MOTOR_PINS = [IN1_PIN, IN2_PIN, IN3_PIN, IN4_PIN]
 
-# 8-step half-stepping sequence
-STEP_SEQUENCE = [
+# 8-step half-stepping sequence (4096 half-steps = 360 deg, 1024 half-steps = 90 deg)
+STEP_SEQUENCE_HALF = [
     (1, 0, 0, 0),
     (1, 1, 0, 0),
     (0, 1, 0, 0),
@@ -26,6 +26,27 @@ STEP_SEQUENCE = [
     (1, 0, 0, 1)
 ]
 
+# 4-step two-phase full-stepping sequence (maximum reverse/breakaway torque)
+# 2048 full-steps = 360 deg, 512 full-steps = 90 deg
+STEP_SEQUENCE_FULL = [
+    (1, 1, 0, 0),
+    (0, 1, 1, 0),
+    (0, 0, 1, 1),
+    (1, 0, 0, 1)
+]
+
+# Use 8-step half-stepping by default (set USE_FULL_STEP = True if augers need extra reverse torque)
+USE_FULL_STEP = False
+STEP_SEQUENCE = STEP_SEQUENCE_FULL if USE_FULL_STEP else STEP_SEQUENCE_HALF
+SEQ_LEN = len(STEP_SEQUENCE)
+
+STEPS_PER_REV = 2048 if USE_FULL_STEP else 4096
+STEPS_90_DEG = STEPS_PER_REV // 2  # 90 degrees (1024 half-steps or 512 full-steps)
+DEFAULT_STEP_DELAY = 0.002        # Slightly slower pulse for reliable CW & CCW torque
+
+MOTOR_MODES = ["CLOCKWISE", "COUNTERCLOCKWISE", "ALTERNATING"]
+MOTOR_MODE = "CLOCKWISE"
+
 _chip_handle = None
 _owns_handle = False
 _motor_Ready = False
@@ -34,6 +55,28 @@ _stop_event = threading.Event()
 _motor_lock = threading.Lock()
 _continuous_thread = None
 _step_index = 0
+
+
+def get_motor_mode():
+    """Returns the current stepper motor mode string."""
+    return MOTOR_MODE
+
+
+def set_motor_mode(mode):
+    """Sets the stepper motor mode ('CLOCKWISE', 'COUNTERCLOCKWISE', 'ALTERNATING')."""
+    global MOTOR_MODE
+    mode_upper = str(mode).strip().upper()
+    if mode_upper in MOTOR_MODES:
+        MOTOR_MODE = mode_upper
+    return MOTOR_MODE
+
+
+def cycle_motor_mode():
+    """Cycles between CLOCKWISE -> COUNTERCLOCKWISE -> ALTERNATING and returns the new mode."""
+    global MOTOR_MODE
+    idx = (MOTOR_MODES.index(MOTOR_MODE) + 1) % len(MOTOR_MODES)
+    MOTOR_MODE = MOTOR_MODES[idx]
+    return MOTOR_MODE
 
 
 def init_motor_gpio(shared_handle=None):
@@ -61,7 +104,6 @@ def init_motor_gpio(shared_handle=None):
             try:
                 lgpio.gpio_claim_output(_chip_handle, pin, 0)
             except Exception:
-                # Pin may already be claimed; set low
                 lgpio.gpio_write(_chip_handle, pin, 0)
 
         _motor_Ready = True
@@ -121,10 +163,14 @@ def is_stopped():
     return _stop_event.is_set()
 
 
-def _continuous_worker(delay=0.0012):
+def _continuous_worker(delay=DEFAULT_STEP_DELAY):
     """
     Dedicated high-priority stepping loop that runs uninterrupted while
-    the sensor thread reads the HX711 in parallel.
+    the sensor thread reads the HX711 in parallel. Dynamically reads MOTOR_MODE
+    so mode changes take effect immediately:
+      - CLOCKWISE: steps forward (+1)
+      - COUNTERCLOCKWISE: steps backward (-1)
+      - ALTERNATING: turns 90 degrees (STEPS_90_DEG) each way with a brief reversal pause
     """
     global _step_index
     if not _motor_Ready:
@@ -132,11 +178,30 @@ def _continuous_worker(delay=0.0012):
 
     with _motor_lock:
         try:
+            last_mode = MOTOR_MODE
+            direction = -1 if last_mode == "COUNTERCLOCKWISE" else 1
+            alt_counter = 0
+
             next_t = time.perf_counter()
             while not _stop_event.is_set():
+                current_mode = MOTOR_MODE
+                if current_mode != last_mode:
+                    last_mode = current_mode
+                    direction = -1 if current_mode == "COUNTERCLOCKWISE" else 1
+                    alt_counter = 0
+
                 if _motor_Ready:
-                    _write_coils(STEP_SEQUENCE[_step_index & 7])
-                    _step_index = (_step_index + 1) & 7
+                    _step_index = (_step_index + direction) % SEQ_LEN
+                    _write_coils(STEP_SEQUENCE[_step_index])
+
+                if current_mode == "ALTERNATING":
+                    alt_counter += 1
+                    if alt_counter >= STEPS_90_DEG:
+                        alt_counter = 0
+                        direction = -direction
+                        # Brief 40ms dwell while holding coil state so rotor stops before reversing
+                        time.sleep(0.04)
+                        next_t = time.perf_counter()
 
                 next_t += delay
                 sleep_dt = next_t - time.perf_counter()
@@ -148,7 +213,7 @@ def _continuous_worker(delay=0.0012):
             cleanup()
 
 
-def start_continuous(delay=0.0012):
+def start_continuous(delay=DEFAULT_STEP_DELAY):
     """Starts smooth, uninterrupted motor rotation in a background thread."""
     global _continuous_thread
     stop_motor()
@@ -159,10 +224,12 @@ def start_continuous(delay=0.0012):
     _continuous_thread.start()
 
 
-def rotate_motor(steps, delay=0.0012):
+def rotate_motor(steps, delay=DEFAULT_STEP_DELAY):
     """
-    Rotates the motor for a fixed number of steps smoothly.
-    Uses perf_counter timing to eliminate sporadic jitter.
+    Rotates the motor for a fixed number of steps smoothly using the current MOTOR_MODE:
+      - CLOCKWISE: steps forward (+1)
+      - COUNTERCLOCKWISE: steps backward (-1)
+      - ALTERNATING: turns 90 degrees (STEPS_90_DEG) each way
     """
     global _step_index
     if not _motor_Ready:
@@ -171,13 +238,26 @@ def rotate_motor(steps, delay=0.0012):
     clear_stop()
     with _motor_lock:
         try:
+            mode = MOTOR_MODE
+            direction = -1 if mode == "COUNTERCLOCKWISE" else 1
+            alt_counter = 0
+
             next_t = time.perf_counter()
             for _ in range(steps):
                 if _stop_event.is_set():
                     break
+
                 if _motor_Ready:
-                    _write_coils(STEP_SEQUENCE[_step_index & 7])
-                    _step_index = (_step_index + 1) & 7
+                    _step_index = (_step_index + direction) % SEQ_LEN
+                    _write_coils(STEP_SEQUENCE[_step_index])
+
+                if mode == "ALTERNATING":
+                    alt_counter += 1
+                    if alt_counter >= STEPS_90_DEG:
+                        alt_counter = 0
+                        direction = -direction
+                        time.sleep(0.04)
+                        next_t = time.perf_counter()
 
                 next_t += delay
                 sleep_dt = next_t - time.perf_counter()
@@ -189,15 +269,3 @@ def rotate_motor(steps, delay=0.0012):
             print("\nMotor test interrupted by user.")
         finally:
             cleanup()
-
-
-if __name__ == "__main__":
-    init_motor_gpio()
-    print("Starting motor test (1 full revolution forward)...")
-    rotate_motor(4096, delay=0.0012)
-    time.sleep(1)
-    STEP_SEQUENCE.reverse()
-    print("Rotating backward...")
-    rotate_motor(4096, delay=0.0012)
-    close_motor_gpio()
-    print("Test complete.")

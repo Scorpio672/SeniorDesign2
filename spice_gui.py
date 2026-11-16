@@ -2847,36 +2847,71 @@ class SettingsView(tk.Frame):
         body = tk.Frame(self, bg=BG_COLOR)
         body.pack(side="right", fill="both", expand=True, padx=20, pady=12)
 
-        tk.Label(body, text="Machine Diagnostics & Maintenance", font=FONT_HEADER, bg=BG_COLOR, fg=TEXT_COLOR).pack(anchor="w", pady=4)
+        tk.Label(
+            body, text="Machine Diagnostics & Maintenance",
+            font=FONT_HEADER, bg=BG_COLOR, fg=TEXT_COLOR
+        ).pack(anchor="w", pady=4)
 
         grid = tk.Frame(body, bg=BG_COLOR)
         grid.pack(fill="both", expand=True, pady=6)
+        grid.grid_propagate(False)
 
-        tk.Button(grid, text="Re-run Setup & Calibration Wizard\n(Main Cup + 3 Levels x 8 Slots)", font=FONT_BTN, bg=CARD_COLOR, fg=ACCENT_COLOR,
-                  command=lambda: controller.show_frame("InitialSetupView")).grid(row=0, column=0, padx=8, pady=6, sticky="nsew")
+        tk.Button(
+            grid,
+            text="Re-run Setup & Calibration Wizard\n(Main Cup + 3 Levels x 8 Slots)",
+            font=FONT_BTN, bg=CARD_COLOR, fg=ACCENT_COLOR, width=28, height=2,
+            command=lambda: controller.show_frame("InitialSetupView")
+        ).grid(row=0, column=0, padx=8, pady=6, sticky="nsew")
 
-        self.refresh_all_btn = tk.Button(grid, text="Refresh All Canister Weights\n(Pull Live from Sensors)", font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_COLOR,
-                                         command=self.handle_refresh_weights)
+        self.refresh_all_btn = tk.Button(
+            grid,
+            text="Refresh All Canister Weights\n(Pull Live from Sensors)",
+            font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_COLOR, width=28, height=2,
+            command=self.handle_refresh_weights
+        )
         self.refresh_all_btn.grid(row=0, column=1, padx=8, pady=6, sticky="nsew")
 
-        tk.Button(grid, text="Purge / Clean Motors\n(Flip-Flop + DEMUX Selector)", font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_COLOR,
-                  command=self.open_motor_purge_modal).grid(row=1, column=0, padx=8, pady=6, sticky="nsew")
+        tk.Button(
+            grid,
+            text="Purge / Clean Motors\n(Flip-Flop + DEMUX Selector)",
+            font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_COLOR, width=28, height=2,
+            command=self.open_motor_purge_modal
+        ).grid(row=1, column=0, padx=8, pady=6, sticky="nsew")
 
-        tk.Button(grid, text="System Info (Pi Diagnostics)", font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_COLOR,
-                  command=lambda: messagebox.showinfo(
-                      "Diagnostics",
-                      f"Config File: {spice_backend.CONFIG_FILE}\n"
-                      f"Architecture: {NUM_LEVELS} Levels x {SLOTS_PER_LEVEL} Slots\n"
-                      f"Canister MUX DT: GPIO {spice_backend.MUX_DT_PIN} | Main Cup DT: GPIO {spice_backend.BASE_DT_PIN}\n"
-                      f"Shared SCK: GPIO {spice_backend.SCK_PIN} | Rumble: GPIO {spice_backend.RUMBLE}\n"
-                      f"Hardware Connected: {spice_backend.HW_CONNECTED}"
-                  )).grid(row=1, column=1, padx=8, pady=6, sticky="nsew")
+        tk.Button(
+            grid,
+            text="System Info (Pi Diagnostics)",
+            font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_COLOR, width=28, height=2,
+            command=lambda: messagebox.showinfo(
+                "Diagnostics",
+                f"Config File: {spice_backend.CONFIG_FILE}\n"
+                f"Architecture: {NUM_LEVELS} Levels x {SLOTS_PER_LEVEL} Slots\n"
+                f"Canister MUX DT: GPIO {spice_backend.MUX_DT_PIN} | Main Cup DT: GPIO {spice_backend.BASE_DT_PIN}\n"
+                f"Shared SCK: GPIO {spice_backend.SCK_PIN} | Rumble: GPIO {spice_backend.RUMBLE}\n"
+                f"Motor Mode: {stepperMotor.get_motor_mode()}\n"
+                f"Hardware Connected: {spice_backend.HW_CONNECTED}"
+            )
+        ).grid(row=1, column=1, padx=8, pady=6, sticky="nsew")
 
-        tk.Button(grid, text="Read & Calibrate Weight Sensors\n(Main Cup / Canister MUX)", font=FONT_BTN, bg=CARD_COLOR, fg=ACCENT_COLOR,
-                  command=lambda: controller.show_frame("LoadCellDebugView")).grid(row=2, column=0, padx=8, pady=6, sticky="nsew")
+        tk.Button(
+            grid,
+            text="Read & Calibrate Weight Sensors\n(Main Cup / Canister MUX)",
+            font=FONT_BTN, bg=CARD_COLOR, fg=ACCENT_COLOR, width=28, height=2,
+            command=lambda: controller.show_frame("LoadCellDebugView")
+        ).grid(row=2, column=0, padx=8, pady=6, sticky="nsew")
 
-        tk.Button(grid, text="Test Stepper Motor\n(Select Level & DEMUX Slot)", font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_COLOR,
-                  command=self.open_motor_purge_modal).grid(row=2, column=1, padx=8, pady=6, sticky="nsew")
+        # Fixed-size "Change motor mode" button (never resizes when clicked)
+        self.motor_mode_btn = tk.Button(
+            grid,
+            text="Change motor mode\nMode: CLOCKWISE",
+            font=FONT_BTN,
+            bg=CARD_COLOR,
+            fg=TEXT_COLOR,
+            width=28,
+            height=2,
+            command=self.cycle_stepper_mode
+        )
+        self.motor_mode_btn.grid(row=2, column=1, padx=8, pady=6, sticky="nsew")
 
         self.rumble_btn = tk.Button(
             grid,
@@ -2884,22 +2919,37 @@ class SettingsView(tk.Frame):
             font=FONT_BTN,
             bg=CARD_COLOR,
             fg=TEXT_COLOR,
+            width=28,
+            height=2,
             command=self.toggle_rumble_motor
         )
         self.rumble_btn.grid(row=3, column=0, columnspan=2, padx=8, pady=6, sticky="nsew")
 
-        grid.grid_columnconfigure(0, weight=1)
-        grid.grid_columnconfigure(1, weight=1)
+        # Lock column and row proportions uniformly so button text changes never resize cells
+        grid.grid_columnconfigure(0, weight=1, uniform="settings_col")
+        grid.grid_columnconfigure(1, weight=1, uniform="settings_col")
         for r in range(4):
-            grid.grid_rowconfigure(r, weight=1)
+            grid.grid_rowconfigure(r, weight=1, uniform="settings_row")
 
     def on_show(self):
         self.update_rumble_btn_ui()
+        self.update_motor_mode_btn_ui()
 
     def go_home(self):
         spice_backend.set_rumble(False)
         self.update_rumble_btn_ui()
         self.controller.show_frame("HomeView")
+
+    def cycle_stepper_mode(self):
+        stepperMotor.cycle_motor_mode()
+        self.update_motor_mode_btn_ui()
+        self.controller.save_config()
+
+    def update_motor_mode_btn_ui(self):
+        mode = stepperMotor.get_motor_mode()
+        self.motor_mode_btn.config(
+            text=f"Change motor mode\nMode: {mode}"
+        )
 
     def toggle_rumble_motor(self):
         spice_backend.toggle_rumble()
@@ -2924,8 +2974,14 @@ class SettingsView(tk.Frame):
         self.controller.refresh_all_canister_weights_async(
             on_complete=lambda: (
                 self.controller.save_config(),
-                self.refresh_all_btn.config(state="normal", text="Refresh All Canister Weights\n(Pull Live from Sensors)"),
-                messagebox.showinfo("Sensors Polled", "All canister weights refreshed from calibrated sensors (uncalibrated sensors set to 0.0g).")
+                self.refresh_all_btn.config(
+                    state="normal",
+                    text="Refresh All Canister Weights\n(Pull Live from Sensors)"
+                ),
+                messagebox.showinfo(
+                    "Sensors Polled",
+                    "All canister weights refreshed from calibrated sensors (uncalibrated sensors set to 0.0g)."
+                )
             )
         )
 
@@ -2933,8 +2989,8 @@ class SettingsView(tk.Frame):
         spice_backend.set_rumble(False)
         self.update_rumble_btn_ui()
         MotorPurgeModal(self, self.controller)
-        
 
+        
 # --- Load Cell Debug, Multi-Sensor Reader & Known-Weight Calibration View (Threaded) ---
 class LoadCellDebugView(tk.Frame):
     def __init__(self, parent, controller):
