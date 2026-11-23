@@ -1,0 +1,50 @@
+Here is the code we need for the GUI
+
+
+
+WE NEED TO ADD THIS CLASS INSIDE THE MAIN FILE:SPICE APP CLASS
+**********************************************
+
+from telegram_alerts import check_spice
+
+
+def check_telegram_alerts(self):
+    for name, data in list(self.spices.items()):
+        level = data["level"]
+        location = data["location"]
+
+        sensor_key = slot_sensor_key(level, location)
+
+        if is_empty_name(name):
+            continue
+
+        if not self.is_sensor_calibrated(sensor_key):
+            continue
+
+        check_spice(
+            name=name,
+            weight=data["weight"],
+            level=level,
+            location=location
+        )
+******************************************************
+This part is added inside the refresh_all_canister_weights()
+
+
+
+spice_backend.deactivate_hardware_slots()
+self.check_telegram_alerts()
+***************************************************************
+This part comes later.
+
+export TELEGRAM_BOT_TOKEN="YOUR_BOT_TOKEN"
+export TELEGRAM_CHAT_ID="YOUR_CHAT_ID"
+
+alerts.check(
+    name=name,
+    level=level,
+    location=location,
+    grams=data["weight"],
+    calibrated=True,
+    valid_reading=spice_backend.HW_CONNECTED
+)
