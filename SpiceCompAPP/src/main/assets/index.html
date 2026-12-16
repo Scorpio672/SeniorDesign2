@@ -1,0 +1,306 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Smart Spice Rack</title><style>*{box-sizing:border-box}body{margin:0;background:#151515;color:#f6f3ef;font:16px system-ui}main{max-width:850px;margin:auto;padding:24px 16px}h1{margin:4px 0}small,p{color:#bbb}button,input,select{font:inherit;border:1px solid #555;border-radius:9px;padding:10px;background:#292929;color:white}button{cursor:pointer}button.active,.primary{background:#ff8a35;color:#171717;border-color:#ff8a35;font-weight:bold}nav,.row{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0}.card{background:#222;border:1px solid #383838;border-radius:14px;padding:16px;margin:10px 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px}.grid .card{margin:0}strong.big{font-size:30px;color:#ff8a35}label{display:block;margin:8px 0}input[type=text],input[type=number]{width:100%}.muted{color:#bbb}.warn{color:#ffad72}dialog{background:#222;color:white;border:1px solid #555;border-radius:14px;width:min(92%,440px)}dialog::backdrop{background:#000a}h2{font-size:22px}button:focus-visible{outline:2px solid orange}
+:root{--orange:#ff8a35;--bg:#101010}body{background:radial-gradient(ellipse at 90% 0%,#382014 0%,#101010 40%);min-height:100vh}main{padding:24px 18px 108px;max-width:700px}main>small{letter-spacing:2px;color:#ff8a35;font-size:10px;font-weight:800}h1{font-size:32px;letter-spacing:-1.5px}#status{font-size:12px;color:#aaa}nav{position:fixed;bottom:0;left:0;right:0;z-index:5;margin:0;padding:10px 8px 18px;background:#171717f5;border-top:1px solid #38302a;display:flex;flex-wrap:nowrap;justify-content:space-around;backdrop-filter:blur(16px)}nav button{flex:1;min-width:0;border:0;background:transparent;color:#aaa;padding:8px 2px;font-size:10px;display:grid;justify-items:center;gap:5px}nav button.active{background:#352319;color:#ff9a51;border-radius:14px}nav svg,.quick svg{width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}.card{background:linear-gradient(145deg,#25221f,#1b1b1b);border-color:#39312b;border-radius:20px;padding:18px;box-shadow:0 8px 24px #0002}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.grid .card{min-height:94px}.grid button.card{text-align:left;color:inherit;font-weight:normal}.grid button.card:active{border-color:#ff8a35}.big{font-variant-numeric:tabular-nums}button{transition:transform .15s,background .2s}button:active{transform:scale(.96)}.primary{background:linear-gradient(110deg,#ffad55,#ff7928);border:0;box-shadow:0 6px 22px #ff79282b}.hero{position:relative;overflow:hidden;border:1px solid #714322;border-radius:25px;background:linear-gradient(120deg,#3b2115,#201711 75%);padding:23px 20px;margin:22px 0}.hero h2{font-size:29px;letter-spacing:-1px;line-height:1.08;margin:12px 0;max-width:65%}.hero p{max-width:65%;font-size:13px;line-height:1.5}.hero .jar{position:absolute;right:0;top:24%;width:34%;transform:rotate(12deg);filter:drop-shadow(0 0 22px #ff8a3540)}.eyebrow{font-size:10px;letter-spacing:2px;color:#ffac70;font-weight:800}.quick{display:flex;gap:10px;margin:12px 0 24px}.quick button{flex:1;display:grid;justify-items:start;gap:9px;background:#211d1a;border-color:#493324;border-radius:16px;font-size:12px;padding:14px;color:#ffc092}.sectionlabel{font-size:12px;text-transform:uppercase;letter-spacing:2px;color:#aaa;margin:25px 0 12px}.enter{animation:enter .35s ease both}@keyframes enter{from{opacity:0;transform:translateY(9px)}to{opacity:1;transform:none}}#welcome{position:fixed;inset:0;z-index:20;background:radial-gradient(ellipse at 50% 34%,#492615,#15110e 48%,#0e0e0e 78%);display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:28px;overflow:auto}#welcome[hidden]{display:none}.brandmark{width:156px;height:156px;position:relative;display:grid;place-items:center;margin:10px auto 30px}.brandmark .jar{width:94px;filter:drop-shadow(0 0 24px #ff8a3570);animation:float 3s ease-in-out infinite}.orbit{position:absolute;inset:0;border:1px solid #ff8a3540;border-radius:50%;animation:spin 9s linear infinite}.orbit:before,.orbit:after{content:'';position:absolute;width:8px;height:8px;border-radius:50%;background:#ff9a48;box-shadow:0 0 12px #ff8a35;top:14px;left:23px}.orbit:after{top:auto;left:auto;bottom:12px;right:27px;width:5px;height:5px}.orbit.second{inset:-14px;animation-direction:reverse;animation-duration:13s;border-style:dashed}.welcome-title{font-size:clamp(40px,10vw,58px);line-height:.98;letter-spacing:-2px;margin:14px 0}.welcome-title span{color:#ff8a35}.welcome-copy{max-width:300px;line-height:1.6;color:#c6b7ac}.welcome-action{width:min(100%,340px);padding:17px;margin-top:22px;font-size:17px;border-radius:16px}.welcome-foot{font-size:11px;letter-spacing:1px;color:#99877a;margin-top:25px}.welcome-content{animation:enter .7s ease both}@keyframes float{50%{transform:translateY(-9px) rotate(4deg)}}@keyframes spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important}}@media(max-height:550px){#welcome{justify-content:flex-start}.brandmark{width:100px;height:100px;margin:5px auto 15px}.brandmark .jar{width:60px}}
+</style><section id="welcome" aria-label="Welcome"><div class="welcome-content"><div class="brandmark"><div class="orbit"></div><div class="orbit second"></div><svg class="jar" viewBox="0 0 100 140" aria-hidden="true"><rect x="22" y="8" width="56" height="23" rx="6" fill="#ffab64"/><path d="M30 12v15m10-15v15m10-15v15m10-15v15m10-15v15" stroke="#a95020" stroke-width="2"/><rect x="17" y="34" width="66" height="99" rx="18" fill="#3d2114" stroke="#ff9b50" stroke-width="2"/><path d="M20 80 Q38 65 55 79 T80 75 V115 Q80 130 65 130 H35 Q20 130 20 115Z" fill="#d86b28"/><rect x="23" y="55" width="54" height="42" rx="9" fill="#171310" stroke="#ff9b50"/><path d="M50 85 Q34 69 51 63 Q65 72 50 85 M50 85v-14" fill="none" stroke="#ff9b50" stroke-width="2"/><path d="M25 43v12" stroke="#ffd0a3" stroke-width="3" stroke-linecap="round"/></svg></div><div class="eyebrow">SMART KITCHEN</div><h2 class="welcome-title">Spice up<br><span>your world.</span></h2><p class="welcome-copy">Your entire spice rack, beautifully organized in the palm of your hand.</p></div><button id="startApp" class="primary welcome-action">Get started &nbsp; →</button><div class="welcome-foot">SMART SPICE RACK / OFFLINE COMPANION</div></section><main><small>SMART SPICE RACK</small><h1>Spice companion</h1><p id="status"></p><nav id="nav"></nav><section id="view"></section><dialog id="modal"><form id="edit"><h2 id="editTitle"></h2><label>Spice name<input id="name" type="text" required></label><label>Weight in grams (blank = unknown)<input id="weight" type="number" min="0" step="any"></label><div class="row"><button class="primary" type="submit">Save</button><button type="button" id="cancel">Cancel</button></div></form></dialog><input type="file" id="file" accept=".json,application/json" hidden></main><script id="seed" type="application/json">{
+    "spices": [
+        {
+            "name": "CAJUN SEASONING",
+            "level": 1,
+            "location": 1,
+            "weight": 0.0
+        },
+        {
+            "name": "Chili Powder",
+            "level": 1,
+            "location": 2,
+            "weight": 0.0
+        },
+        {
+            "name": "Garlic Powder",
+            "level": 1,
+            "location": 3,
+            "weight": 0.0
+        },
+        {
+            "name": "Oregano",
+            "level": 1,
+            "location": 4,
+            "weight": 0.0
+        },
+        {
+            "name": "Basil",
+            "level": 1,
+            "location": 5,
+            "weight": 0.0
+        },
+        {
+            "name": "Black Pepper",
+            "level": 1,
+            "location": 6,
+            "weight": 0.0
+        },
+        {
+            "name": "Turmeric",
+            "level": 1,
+            "location": 7,
+            "weight": 0.0
+        },
+        {
+            "name": "EMPTY",
+            "level": 1,
+            "location": 8,
+            "weight": 0.0
+        },
+        {
+            "name": "EMPTY",
+            "level": 2,
+            "location": 1,
+            "weight": 0.0
+        },
+        {
+            "name": "EMPTY",
+            "level": 2,
+            "location": 2,
+            "weight": 0.0
+        },
+        {
+            "name": "EMPTY",
+            "level": 2,
+            "location": 3,
+            "weight": 0.0
+        },
+        {
+            "name": "EMPTY",
+            "level": 2,
+            "location": 4,
+            "weight": 0.0
+        },
+        {
+            "name": "Salt",
+            "level": 2,
+            "location": 5,
+            "weight": 0.0
+        },
+        {
+            "name": "EMPTY",
+            "level": 2,
+            "location": 6,
+            "weight": 0.0
+        },
+        {
+            "name": "EMPTY",
+            "level": 2,
+            "location": 7,
+            "weight": 0.0
+        },
+        {
+            "name": "EMPTY",
+            "level": 2,
+            "location": 8,
+            "weight": 0.0
+        },
+        {
+            "name": "EMPTY",
+            "level": 3,
+            "location": 1,
+            "weight": 0.0
+        },
+        {
+            "name": "EMPTY",
+            "level": 3,
+            "location": 2,
+            "weight": 0.0
+        },
+        {
+            "name": "EMPTY",
+            "level": 3,
+            "location": 3,
+            "weight": 0.0
+        },
+        {
+            "name": "EMPTY",
+            "level": 3,
+            "location": 4,
+            "weight": 0.0
+        },
+        {
+            "name": "EMPTY",
+            "level": 3,
+            "location": 5,
+            "weight": 0.0
+        },
+        {
+            "name": "EMPTY",
+            "level": 3,
+            "location": 6,
+            "weight": 0.0
+        },
+        {
+            "name": "EMPTY",
+            "level": 3,
+            "location": 7,
+            "weight": 0.0
+        },
+        {
+            "name": "EMPTY",
+            "level": 3,
+            "location": 8,
+            "weight": 0.0
+        }
+    ],
+    "seasonings": {
+        "Taco Seasoning": {
+            "Chili Powder": 0.4,
+            "Cumin": 0.3,
+            "Garlic Powder": 0.2,
+            "Oregano": 0.1
+        },
+        "Italian Blend": {
+            "Basil": 0.6,
+            "Oregano": 0.4
+        },
+        "Curry Base": {
+            "Cumin": 0.5,
+            "Turmeric": 0.5
+        },
+        "Steak Rub": {
+            "Black Pepper": 0.6,
+            "Garlic Powder": 0.4
+        },
+        "Test Spice Mixture": {
+            "Basil": 0.3125,
+            "Chili Powder": 0.3125,
+            "Salt": 0.375
+        }
+    },
+    "calibrations": {
+        "BASE": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L1_S1": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L1_S2": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L1_S3": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L1_S4": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L1_S5": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L1_S6": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L1_S7": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L1_S8": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L2_S1": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L2_S2": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L2_S3": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L2_S4": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L2_S5": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L2_S6": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L2_S7": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L2_S8": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L3_S1": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L3_S2": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L3_S3": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L3_S4": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L3_S5": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L3_S6": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L3_S7": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        },
+        "L3_S8": {
+            "offset": 0.0,
+            "scale": 1.0,
+            "calibrated": false
+        }
+    }
+}</script><script>
+const $=id=>document.getElementById(id), seed=JSON.parse($('seed').textContent), key='spice-companion-v1';let state;try{state=JSON.parse(localStorage.getItem(key))}catch{};function fresh(config){return {config,manual:{},threshold:2,shopping:[],updated:null}}state=state||fresh(seed);state.threshold=2;let tab='Dashboard',level=1,editing=null,filter=null;const tabs=['Dashboard','Inventory','Seasonings','Shopping','Settings'];const icons={"Dashboard": "<path d=\"m3 10 9-7 9 7v10h-6v-6H9v6H3z\"/>", "Inventory": "<rect x=\"3\" y=\"3\" width=\"7\" height=\"7\" rx=\"1\"/><rect x=\"14\" y=\"3\" width=\"7\" height=\"7\" rx=\"1\"/><rect x=\"3\" y=\"14\" width=\"7\" height=\"7\" rx=\"1\"/><rect x=\"14\" y=\"14\" width=\"7\" height=\"7\" rx=\"1\"/>", "Seasonings": "<path d=\"M3 12h18c0 5-4 9-9 9s-9-4-9-9zm5-3 7-6m-2 6 5-4\"/>", "Shopping": "<path d=\"M3 4h2l3 12h11l2-9H6\"/><circle cx=\"9\" cy=\"20\" r=\"1\"/><circle cx=\"18\" cy=\"20\" r=\"1\"/>", "Settings": "<circle cx=\"12\" cy=\"12\" r=\"3\"/><path d=\"M12 2v4m0 12v4M2 12h4m12 0h4M5 5l3 3m8 8 3 3M5 19l3-3m8-8 3-3\"/>"};const icon=t=>`<svg viewBox="0 0 24 24" aria-hidden="true">${icons[t]}</svg>`;const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const slot=s=>`L${s.level}_S${s.location}`, occupied=s=>s.name.trim().toUpperCase()!=='EMPTY', known=s=>Object.hasOwn(state.manual,slot(s))?state.manual[slot(s)]!==null:state.config.calibrations?.[slot(s)]?.calibrated===true, low=s=>occupied(s)&&known(s)&&s.weight<2;function save(){state.updated=new Date().toISOString();try{localStorage.setItem(key,JSON.stringify(state))}catch{alert('Local storage unavailable; export a backup before closing.')}render()}function render(){const spices=state.config.spices,filled=spices.filter(occupied),lows=spices.filter(low);$('status').textContent='Offline · '+(state.updated?'Updated '+new Date(state.updated).toLocaleString():'Original project snapshot');$('nav').innerHTML=tabs.map(t=>`<button data-tab="${t}" class="${tab===t?'active':''}">${icon(t)}<span>${t==='Dashboard'?'Home':t==='Seasonings'?'Blends':t}</span></button>`).join('');let h='';if(tab==='Dashboard'){h=`<div class="hero"><div class="eyebrow">YOUR KITCHEN, SIMPLIFIED</div><h2>Small spices.<br>Big flavor.</h2><p>Explore your rack and create your next signature blend.</p><svg class="jar" viewBox="0 0 100 140" aria-hidden="true"><rect x="22" y="8" width="56" height="23" rx="6" fill="#ffab64"/><path d="M30 12v15m10-15v15m10-15v15m10-15v15m10-15v15" stroke="#a95020" stroke-width="2"/><rect x="17" y="34" width="66" height="99" rx="18" fill="#3d2114" stroke="#ff9b50" stroke-width="2"/><path d="M20 80 Q38 65 55 79 T80 75 V115 Q80 130 65 130 H35 Q20 130 20 115Z" fill="#d86b28"/><rect x="23" y="55" width="54" height="42" rx="9" fill="#171310" stroke="#ff9b50"/><path d="M50 85 Q34 69 51 63 Q65 72 50 85 M50 85v-14" fill="none" stroke="#ff9b50" stroke-width="2"/><path d="M25 43v12" stroke="#ffd0a3" stroke-width="3" stroke-linecap="round"/></svg><button class="primary" data-tab="Inventory">Explore rack →</button></div><div class="sectionlabel">Your rack at a glance</div><div class="grid">${[[spices.length,'Slots'],[filled.length,'Occupied'],[lows.length,'Low stock'],[filled.filter(s=>!known(s)).length,'Unknown weights']].map(([n,t],i)=>`<button type="button" class="card" data-filter="${i}"><strong class="big">${n}</strong><div>${t}</div></button>`).join('')}</div><div class="sectionlabel">Quick actions</div><div class="quick"><button data-tab="Seasonings">${icon('Seasonings')}Create a blend</button><button data-tab="Shopping">${icon('Shopping')}Shopping list</button></div><h2>Refill reminders</h2>${lows.map(s=>`<div class="card warn">${esc(s.name)} · ${s.weight} g</div>`).join('')||'<p>No confirmed low-stock readings.</p>'}<p>Uncalibrated readings are treated as unknown until manually entered.</p>`}if(tab==='Inventory'){h=(filter!==null?`<div class="row"><button data-clear-filter="1">← All levels</button></div><h2>${['All slots','Occupied slots','Low stock · below 2 g','Unknown weights'][filter]}</h2>`:`<div class="row">${[1,2,3].map(n=>`<button data-level="${n}" class="${level===n?'active':''}">Level ${n}</button>`).join('')}</div>`)+(spices.filter(s=>filter===null?s.level===level:filter===0?true:filter===1?occupied(s):filter===2?low(s):occupied(s)&&!known(s)).map(s=>`<div class="card"><small>${filter!==null?'Level '+s.level+' · ':''}Slot ${s.location}</small><h3>${esc(s.name)}</h3><p class="${low(s)?'warn':''}">${!occupied(s)?'Vacant':known(s)?`${s.weight} g${low(s)?' · Low stock':''}`:'Weight unknown'}</p><button data-edit="${slot(s)}">Edit</button></div>`).join('')||'<p>No matching spices.</p>')}if(tab==='Seasonings'){h=Object.entries(state.config.seasonings).map(([n,r],i)=>`<div class="card"><h3>${esc(n)}</h3>${Object.entries(r).map(([s,v])=>`<p>${esc(s)} · ${+(v*100).toFixed(2)}% ${filled.some(x=>x.name.toLowerCase()===s.toLowerCase())?'':'· Not in rack'}</p>`).join('')}<button data-delete-blend="${i}">Remove blend</button></div>`).join('')+'<div class="card"><h3>Create blend</h3><form id="blend"><label>Name<input name="name" required type="text"></label><label>Ingredients (one per line: name, parts)<textarea name="parts" required rows="4" style="width:100%;font:inherit" placeholder="Basil, 2&#10;Oregano, 1"></textarea></label><button class="primary">Save blend</button></form></div>'}if(tab==='Shopping'){h='<h2>Shopping list</h2>'+lows.map(s=>`<div class="card">${esc(s.name)} · Suggested refill <button data-add="${slot(s)}">Add</button></div>`).join('')+state.shopping.map((s,i)=>`<div class="card">${esc(s)} <button data-remove="${i}">Remove</button></div>`).join('')+'<form id="shop" class="row"><input name="item" required placeholder="Add spice"><button>Add</button></form>'}if(tab==='Settings'){h=`<div class="card"><h3>Smart Spice Rack 2.0</h3><p>Offline companion · Visual edition</p><button id="showWelcome">Replay welcome</button></div><div class="card"><h3>Low-stock threshold</h3><p>Spices with known weights below 2 g are marked low stock.</p></div><div class="card"><h3>Manual synchronization</h3><p>Import replaces inventory and recipes and clears manual weight overrides. Export a backup first. Shopping list is retained for rack imports.</p><button id="import">Import JSON</button> <button id="export">Export JSON</button><p>Export is a companion snapshot, not a file to overwrite the Pi configuration.</p></div>`}$('view').innerHTML=h;$('view').classList.remove('enter');void $('view').offsetWidth;$('view').classList.add('enter');}
+function valid(c){return c&&Array.isArray(c.spices)&&c.spices.length===24&&new Set(c.spices.map(slot)).size===24&&c.spices.every(s=>typeof s.name==='string'&&[1,2,3].includes(s.level)&&Number.isInteger(s.location)&&s.location>=1&&s.location<=8&&Number.isFinite(s.weight)&&s.weight>=0)&&c.seasonings&&typeof c.seasonings==='object'&&!Array.isArray(c.seasonings)&&Object.values(c.seasonings).every(r=>r&&typeof r==='object'&&Object.values(r).every(v=>Number.isFinite(v)&&v>=0))}
+document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;if(d.filter!==undefined){filter=+d.filter;tab='Inventory';render();window.scrollTo(0,0)}if(d.clearFilter){filter=null;render()}if(d.deleteBlend!==undefined){const n=Object.keys(state.config.seasonings)[+d.deleteBlend];if(n!==undefined&&confirm(`Remove blend "${n}"?`)){delete state.config.seasonings[n];save()}}if(d.tab){filter=null;tab=d.tab;render();window.scrollTo(0,0)}if(d.level){level=+d.level;render()}if(d.edit){editing=state.config.spices.find(s=>slot(s)===d.edit);$('editTitle').textContent=`Edit ${d.edit}`;$('name').value=editing.name;$('weight').value=known(editing)?editing.weight:'';$('modal').showModal()}if(d.add){const n=state.config.spices.find(s=>slot(s)===d.add).name;if(!state.shopping.includes(n))state.shopping.push(n);save()}if(d.remove!==undefined){state.shopping.splice(+d.remove,1);save()}if(b.id==='startApp'){$('welcome').hidden=true;try{sessionStorage.setItem('spice-welcome','1')}catch{};window.scrollTo(0,0)}if(b.id==='showWelcome')$('welcome').hidden=false;if(b.id==='cancel')$('modal').close();if(b.id==='import')$('file').click();if(b.id==='export'){if(window.AndroidBackup){AndroidBackup.exportJson(JSON.stringify(state,null,2));return;}const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(state,null,2)],{type:'application/json'}));a.download='spice-companion-backup.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}});
+$('edit').onsubmit=e=>{e.preventDefault();const n=$('name').value.trim();if(!n)return;editing.name=n;const v=$('weight').valueAsNumber;state.manual[slot(editing)]=Number.isFinite(v)?v:null;editing.weight=Number.isFinite(v)?v:0;$('modal').close();save()};document.addEventListener('submit',e=>{if(e.target.id==='shop'){e.preventDefault();const n=new FormData(e.target).get('item').trim();if(n&&!state.shopping.includes(n))state.shopping.push(n);save()}if(e.target.id==='blend'){e.preventDefault();const f=new FormData(e.target),n=f.get('name').trim(),pairs=f.get('parts').trim().split('\n').map(l=>{const [k,v]=l.split(',');return [k.trim(),Number(v)]});if(!n||pairs.some(([k,v])=>!k||!Number.isFinite(v)||v<=0)||new Set(pairs.map(p=>p[0])).size!==pairs.length){alert('Use unique ingredient names and positive parts.');return}if(Object.hasOwn(state.config.seasonings,n)&&!confirm('Replace existing blend?'))return;const sum=pairs.reduce((a,p)=>a+p[1],0);state.config.seasonings={...state.config.seasonings,[n]:Object.fromEntries(pairs.map(([k,v])=>[k,v/sum]))};save()}});$('file').onchange=async()=>{try{const raw=JSON.parse(await $('file').files[0].text()),c=raw.config||raw;if(!valid(c))throw Error('Invalid rack configuration');if(confirm('Replace current inventory and recipes?')){state.config=c;state.manual=raw.config&&raw.manual?raw.manual:{};if(raw.config){state.shopping=Array.isArray(raw.shopping)?raw.shopping:state.shopping;state.threshold=2}save()}}catch(e){alert('Import failed: '+e.message)}$('file').value=''};render();try{if(sessionStorage.getItem('spice-welcome'))$('welcome').hidden=true}catch{};</script></html>
