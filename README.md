@@ -1,0 +1,1 @@
+To run this code run the "spice_gui.py" file. To do a factory reset on the code delete the "spice_config.json" file
