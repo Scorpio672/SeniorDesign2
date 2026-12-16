@@ -1,0 +1,5 @@
+# Smart Spice Rack Android
+Open this extracted folder in Android Studio. Use JDK 17 or 21, Android SDK 35 and Gradle 8.9 (Android Studio may prompt to configure Gradle; no wrapper is bundled). Sync the project, connect an Android phone with USB debugging or start an emulator, then Run. To produce an APK use Build > Generate App Bundles or APKs > Generate APKs. Debug APK normally appears at app/build/outputs/apk/debug/app-debug.apk.
+The app uses Java and a bundled offline WebView UI. No internet permission or Pi connection. Import and export use Android's document picker. Test editing, restarting, importing a configuration and exporting/reimporting a backup before relying on it. Requires Android 8 or newer and an up-to-date Android System WebView. The project has not been compiled in the authoring environment.
+
+V3 includes the updated animated HTML and custom launcher icon in five Android densities. No manual asset changes are required. Keep a backup of your old project and export inventory before updating.
