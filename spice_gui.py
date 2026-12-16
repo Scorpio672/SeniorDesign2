@@ -33,15 +33,7 @@ FONT_BODY = ("Helvetica", 10)
 FONT_BTN = ("Helvetica", 10, "bold")
 FONT_LARGE_NUM = ("Helvetica", 28, "bold")
 
-DEFAULT_STARTER_SPICES = [
-    "CHILI POWDER",
-    "CUMIN",
-    "GARLIC POWDER",
-    "OREGANO",
-    "BASIL",
-    "BLACK PEPPER",
-    "TURMERIC"
-]
+DEFAULT_STARTER_SPICES = []
 
 COMMON_SPICES = [
     "ALLSPICE",
@@ -83,6 +75,11 @@ COMMON_SPICES = [
     "WHITE PEPPER"
 ]
 
+
+class InsufficientSpiceError(ValueError):
+    """Raised when requested spice or blend ingredient grams exceed available canister weight."""
+
+
 def is_empty_name(name):
     return not name or name.strip().upper().startswith("EMPTY")
 
@@ -97,23 +94,19 @@ def slot_sensor_key(level, location):
 
 class VirtualKeyboard(tk.Frame):
     def __init__(self, parent, target_var, title="Enter Text"):
-        # Attach directly to the root Tk window so it overlays the 800x480 screen
         root = parent.winfo_toplevel()
         super().__init__(root, bg="#000000")
         self.parent = parent
         self.target_var = target_var
 
-        # Pause background sensor polling on the active view while typing
         self.was_polling = False
         if hasattr(parent, "polling_active") and parent.polling_active:
             self.was_polling = True
             parent.polling_active = False
 
-        # Cover the entire 800x480 window as a modal backdrop
         self.place(x=0, y=0, relwidth=1.0, relheight=1.0)
         self.tkraise()
 
-        # Top preview bar showing the title and live text being typed
         top_bar = tk.Frame(self, bg="#1A1A1A", padx=12, pady=10)
         top_bar.pack(fill="x", padx=10, pady=(15, 5))
 
@@ -132,7 +125,6 @@ class VirtualKeyboard(tk.Frame):
             relief="flat", width=7, command=lambda: self.target_var.set("")
         ).pack(side="right", padx=5)
 
-        # Keyboard container at the bottom half of the screen
         kb_frame = tk.Frame(self, bg=CARD_COLOR, bd=2, relief="ridge", padx=6, pady=6)
         kb_frame.pack(fill="both", expand=True, padx=10, pady=(5, 10))
 
@@ -168,7 +160,6 @@ class VirtualKeyboard(tk.Frame):
             self.target_var.set(cur + key)
 
     def close_kb(self):
-        # Resume sensor polling if it was active before opening the keyboard
         if self.was_polling:
             self.parent.polling_active = True
             if hasattr(self.parent, "_sensor_poll_worker"):
@@ -181,6 +172,7 @@ class VirtualKeyboard(tk.Frame):
         self.place_forget()
         self.destroy()
 
+
 class CommonSpicePicker(tk.Frame):
     """Touch-friendly modal overlay for selecting from COMMON_SPICES on 800x480 screens."""
     def __init__(self, parent, target_var, title="Select Common Spice"):
@@ -189,7 +181,6 @@ class CommonSpicePicker(tk.Frame):
         self.parent = parent
         self.target_var = target_var
 
-        # Pause background sensor polling while modal is open
         self.was_polling = False
         if hasattr(parent, "polling_active") and parent.polling_active:
             self.was_polling = True
@@ -210,7 +201,6 @@ class CommonSpicePicker(tk.Frame):
             relief="flat", width=8, command=self.close_picker
         ).pack(side="right")
 
-        # Scrollable grid container for touch selection
         body = tk.Frame(self, bg=CARD_COLOR, bd=2, relief="ridge")
         body.pack(fill="both", expand=True, padx=10, pady=(2, 10))
 
@@ -265,6 +255,107 @@ class CommonSpicePicker(tk.Frame):
         self.place_forget()
         self.destroy()
 
+
+class RearrangeMixturesModal(tk.Frame):
+    """Touch-friendly modal overlay for swapping two mixtures by selecting 1 then 2."""
+    def __init__(self, parent, controller, on_done=None):
+        root = parent.winfo_toplevel()
+        super().__init__(root, bg="#000000")
+        self.parent = parent
+        self.controller = controller
+        self.on_done = on_done
+
+        self.order = list(self.controller.seasonings.keys())
+        self.first_selected = None
+
+        self.place(x=0, y=0, relwidth=1.0, relheight=1.0)
+        self.tkraise()
+
+        top_bar = tk.Frame(self, bg="#1A1A1A", padx=12, pady=8)
+        top_bar.pack(fill="x", padx=10, pady=(10, 4))
+
+        self.prompt_lbl = tk.Label(
+            top_bar, text="Step 1: Tap First Mixture to Swap", font=FONT_SUBHEADER,
+            bg="#1A1A1A", fg=ACCENT_COLOR
+        )
+        self.prompt_lbl.pack(side="left")
+
+        tk.Button(
+            top_bar, text="Done", font=FONT_BTN, bg=SUCCESS_COLOR, fg="white",
+            relief="flat", width=8, command=self.close_modal
+        ).pack(side="right")
+
+        body = tk.Frame(self, bg=CARD_COLOR, bd=2, relief="ridge", padx=10, pady=8)
+        body.pack(fill="both", expand=True, padx=10, pady=(2, 10))
+
+        self.grid_frame = tk.Frame(body, bg=CARD_COLOR)
+        self.grid_frame.pack(fill="both", expand=True)
+
+        self.render_grid()
+
+    def render_grid(self):
+        for w in self.grid_frame.winfo_children():
+            w.destroy()
+
+        if not self.first_selected:
+            self.prompt_lbl.config(text="Step 1: Tap First Mixture to Swap", fg=ACCENT_COLOR)
+        else:
+            self.prompt_lbl.config(
+                text=f"Step 2: Tap Mixture to Swap with '{self.first_selected}'", fg="#81C784"
+            )
+
+        cols = 3
+        for idx, name in enumerate(self.order):
+            r = idx // cols
+            c = idx % cols
+            is_first = (name == self.first_selected)
+            recipe = self.controller.seasonings.get(name, {})
+            ing_str = ", ".join(recipe.keys())
+
+            btn = tk.Button(
+                self.grid_frame,
+                text=f"#{idx + 1}  {name}\n\n{ing_str}",
+                font=FONT_BTN,
+                bg=ACCENT_COLOR if is_first else "#2A2A2A",
+                fg="white",
+                relief="ridge",
+                wraplength=185,
+                command=lambda n=name: self.on_tile_clicked(n)
+            )
+            btn.grid(row=r, column=c, padx=5, pady=5, sticky="nsew")
+            self.grid_frame.grid_columnconfigure(c, weight=1)
+            self.grid_rowconfigure(r, weight=1)
+
+    def on_tile_clicked(self, name):
+        if not self.first_selected:
+            self.first_selected = name
+            self.render_grid()
+            return
+
+        if name == self.first_selected:
+            self.first_selected = None
+            self.render_grid()
+            return
+
+        i = self.order.index(self.first_selected)
+        j = self.order.index(name)
+        self.order[i], self.order[j] = self.order[j], self.order[i]
+
+        self.controller.seasonings = {
+            k: self.controller.seasonings[k] for k in self.order if k in self.controller.seasonings
+        }
+        self.controller.save_config()
+
+        self.first_selected = None
+        self.render_grid()
+        if self.on_done:
+            self.on_done()
+
+    def close_modal(self):
+        self.place_forget()
+        self.destroy()
+
+
 class SpiceApp(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -275,13 +366,9 @@ class SpiceApp(tk.Tk):
 
         self.max_capacity = MAX_CAPACITY
 
-        # Calibration dictionary keyed by sensor ID ("BASE" or "L{lvl}_S{loc}")
-        # Format: {"offset": float, "scale": float, "calibrated": bool}
         self.calibrations = {}
         self.init_default_calibrations()
 
-        # Spices dictionary keyed by unique spice name (or EMPTY_L{lvl}_S{loc})
-        # Value format: {"weight": float, "level": int (1-3), "location": int (1-8)}
         self.spices = {}
         self.init_default_spices()
 
@@ -308,8 +395,11 @@ class SpiceApp(tk.Tk):
 
         self.selected_item = None
         self.selected_is_seasoning = False
-        self.target_slot_to_replace = None  # Tuple: (level, location)
-        self.spice_to_move = None           # String: spice name
+        self.target_slot_to_replace = None
+        self.spice_to_move = None
+        self.editing_mixture_name = None
+        self.temp_seasoning_spices = []
+        self.temp_seasoning_ratios = {}
         self.active_dispense_targets = {}
 
         self.container = tk.Frame(self, bg=BG_COLOR)
@@ -357,10 +447,6 @@ class SpiceApp(tk.Tk):
         return bool(cal.get("calibrated", False)) and abs(cal.get("scale", 0.0)) > 1e-6
 
     def raw_to_grams(self, raw_val, sensor_key):
-        """
-        Converts raw ADC reading to grams using stored calibration.
-        If the sensor is uncalibrated, returns 0.0g as required.
-        """
         if not self.is_sensor_calibrated(sensor_key):
             return 0.0
         cal = self.get_sensor_calibration(sensor_key)
@@ -370,10 +456,6 @@ class SpiceApp(tk.Tk):
         return max(0.0, round(grams, 2))
 
     def read_sensor_grams(self, level=None, location=None, is_base=False, readings=2, select_slot=True):
-        """
-        Reads hardware sensor and returns weight in grams.
-        Returns 0.0 immediately if the sensor is uncalibrated.
-        """
         if is_base:
             if not self.is_sensor_calibrated("BASE"):
                 return 0.0
@@ -389,11 +471,6 @@ class SpiceApp(tk.Tk):
             return self.raw_to_grams(raw, s_key)
 
     def read_base_cup_unclamped_grams(self, readings=2):
-        """
-        Reads the bottom cup (BASE_DT_PIN) and converts to grams WITHOUT clamping
-        at 0.0. Returns None if the HX711 read timed out or returned 0 so the
-        dispensing loop ignores dropped packets instead of spiking the weight.
-        """
         if not self.is_sensor_calibrated("BASE"):
             return None
         raw = spice_backend.read_base_cup(readings=readings)
@@ -407,10 +484,6 @@ class SpiceApp(tk.Tk):
         return round((raw - offset) / scale, 2)
 
     def refresh_canister_weight(self, level, location):
-        """
-        Updates a single canister's weight from its load cell.
-        If uncalibrated or marked EMPTY, weight is set to 0.0g.
-        """
         name, data = self.get_spice_at(level, location)
         if not name or is_empty_name(name):
             if data is not None:
@@ -428,7 +501,6 @@ class SpiceApp(tk.Tk):
         return data["weight"]
 
     def refresh_all_canister_weights(self):
-        """Polls all active canister sensors (setting uncalibrated ones to 0.0g)."""
         for name, data in list(self.spices.items()):
             lvl = data["level"]
             loc = data["location"]
@@ -440,7 +512,6 @@ class SpiceApp(tk.Tk):
         spice_backend.deactivate_hardware_slots()
 
     def refresh_all_canister_weights_async(self, on_complete=None):
-        """Polls all canister sensors in a background thread so the GUI stays responsive."""
         def _worker():
             self.refresh_all_canister_weights()
             if on_complete:
@@ -449,7 +520,6 @@ class SpiceApp(tk.Tk):
         threading.Thread(target=_worker, daemon=True).start()
 
     def refresh_level_weights_async(self, level, on_complete=None):
-        """Polls only the 8 slots on a given level in a background thread."""
         def _worker():
             for loc in range(1, SLOTS_PER_LEVEL + 1):
                 self.refresh_canister_weight(level, loc)
@@ -463,22 +533,13 @@ class SpiceApp(tk.Tk):
         self.spices.clear()
         for lvl in range(1, NUM_LEVELS + 1):
             for loc in range(1, SLOTS_PER_LEVEL + 1):
-                if lvl == 1 and loc <= len(DEFAULT_STARTER_SPICES):
-                    spice_name = DEFAULT_STARTER_SPICES[loc - 1]
-                    self.spices[spice_name] = {
-                        "weight": 0.0,
-                        "level": lvl,
-                        "location": loc
-                    }
-                else:
-                    self.spices[empty_key(lvl, loc)] = {
-                        "weight": 0.0,
-                        "level": lvl,
-                        "location": loc
-                    }
+                self.spices[empty_key(lvl, loc)] = {
+                    "weight": 0.0,
+                    "level": lvl,
+                    "location": loc
+                }
 
     def ensure_all_slots_populated(self):
-        """Guarantees every (level, location) coordinate has an entry in self.spices."""
         occupied = set()
         for name, data in list(self.spices.items()):
             coord = (data["level"], data["location"])
@@ -497,7 +558,6 @@ class SpiceApp(tk.Tk):
                     }
 
     def show_frame(self, page_name):
-        # Stop live polling on any currently active view before switching frames
         for f in self.frames.values():
             if hasattr(f, "on_hide"):
                 f.on_hide()
@@ -507,15 +567,9 @@ class SpiceApp(tk.Tk):
         frame.tkraise()
 
     def poll_active_level_once(self, level, stop_check=None, on_slot_updated=None):
-        """
-        Polls the non-empty, calibrated slots on `level` sequentially.
-        Calls `on_slot_updated()` on the main thread right after each slot is
-        measured so the GUI updates live every second without waiting for all 8 slots.
-        """
         if not hasattr(self, "_level_poll_lock"):
             self._level_poll_lock = threading.Lock()
 
-        # Prevent overlapping level scans from fighting over the MUX
         if not self._level_poll_lock.acquire(blocking=False):
             return
 
@@ -536,7 +590,6 @@ class SpiceApp(tk.Tk):
                     continue
 
                 if spice_backend.HW_CONNECTED:
-                    # Select slot and allow HX711 to settle cleanly before reading
                     raw = spice_backend.read_canister(
                         level, loc, readings=1, settle_delay=0.05, select_slot=True
                     )
@@ -548,16 +601,13 @@ class SpiceApp(tk.Tk):
         finally:
             self._level_poll_lock.release()
 
-
     def get_loaded_spice_key(self, ingredient_name):
-        """Finds the exact dictionary key in self.spices matching ingredient_name (case-insensitive)."""
         for name in self.spices.keys():
             if not is_empty_name(name) and name.lower() == ingredient_name.lower():
                 return name
         return None
 
     def get_missing_ingredients(self, blend_name):
-        """Returns a list of ingredient names required by blend_name that are not currently on the rack."""
         blend = self.seasonings.get(blend_name, {})
         missing = []
         for ingredient_name in blend.keys():
@@ -567,14 +617,12 @@ class SpiceApp(tk.Tk):
         return missing
 
     def get_spice_at(self, level, location):
-        """Returns (name, data) for a given (level, location)."""
         for name, data in self.spices.items():
             if data.get("level") == level and data.get("location") == location:
                 return name, data
         return None, None
 
     def set_spice_at(self, level, location, new_name, weight=None):
-        """Sets or overwrites the spice at (level, location), pulling weight from sensor if calibrated."""
         old_name, _ = self.get_spice_at(level, location)
         if old_name and old_name in self.spices:
             del self.spices[old_name]
@@ -608,13 +656,25 @@ class SpiceApp(tk.Tk):
         }
         return clean_name
 
+    def remove_spice_at(self, level, location):
+        name, _ = self.get_spice_at(level, location)
+        if not name or is_empty_name(name):
+            return False
+        self.set_spice_at(level, location, "EMPTY", weight=0.0)
+        self.save_config()
+        return True
+
+    def remove_mixture(self, mixture_name):
+        if mixture_name in self.seasonings:
+            del self.seasonings[mixture_name]
+            if self.selected_item == mixture_name and self.selected_is_seasoning:
+                self.selected_item = None
+                self.selected_is_seasoning = False
+            self.save_config()
+            return True
+        return False
+
     def move_spice(self, spice_name, target_level, target_location):
-        """
-        Swaps spice_name from its old (level, location) with whatever is at
-        (target_level, target_location). If the target slot is EMPTY, the old
-        location becomes EMPTY. If the target slot has an active spice, the two
-        spices exchange coordinates and update their weights accordingly.
-        """
         if spice_name not in self.spices:
             return False
 
@@ -637,7 +697,6 @@ class SpiceApp(tk.Tk):
         old_s_key = slot_sensor_key(old_level, old_location)
 
         if occupant_is_empty:
-            # Remove the empty placeholder at the target slot
             if occupant_name and occupant_name in self.spices:
                 del self.spices[occupant_name]
 
@@ -660,7 +719,6 @@ class SpiceApp(tk.Tk):
                 "location": old_location
             }
         else:
-            # Swap the two active spices between (old_level, old_location) and (target_level, target_location)
             new_src_weight = src_weight if self.is_sensor_calibrated(target_s_key) else 0.0
             if spice_backend.HW_CONNECTED and self.is_sensor_calibrated(target_s_key):
                 new_src_weight = self.read_sensor_grams(level=target_level, location=target_location, readings=2)
@@ -780,7 +838,6 @@ def create_nav_btn(parent, text, command, bg="#2A2A2A", fg="white", width=12, he
 
 
 def create_level_tabs(parent, current_level, on_select_callback):
-    """Creates a clean 3-Level tab selector bar for 800x480 views."""
     bar = tk.Frame(parent, bg=BG_COLOR)
     for lvl in range(1, NUM_LEVELS + 1):
         is_active = (lvl == current_level)
@@ -814,9 +871,8 @@ class InitialSetupView(tk.Frame):
         self.route_dirty = True
 
         self.spice_name_var = tk.StringVar(value="")
-        self.known_weight_var = tk.StringVar(value="64")
+        self.known_weight_var = tk.StringVar(value="")
 
-        # Top Header & Mode/Level Selector
         header = tk.Frame(self, bg=BG_COLOR)
         header.pack(fill="x", padx=12, pady=4)
         tk.Label(header, text="Setup & Calibration Wizard", font=FONT_HEADER, bg=BG_COLOR, fg=ACCENT_COLOR).pack(side="left")
@@ -824,7 +880,6 @@ class InitialSetupView(tk.Frame):
         self.tab_holder = tk.Frame(header, bg=BG_COLOR)
         self.tab_holder.pack(side="right")
 
-        # Slot Bar (S1..S8) for quick jumping when in Canister mode
         self.slot_bar = tk.Frame(self, bg=CARD_COLOR, padx=6, pady=4)
         self.slot_bar.pack(fill="x", padx=12, pady=2)
         self.slot_bar_lbl = tk.Label(self.slot_bar, text="Slot:", font=FONT_BTN, bg=CARD_COLOR, fg=TEXT_MUTED, width=5, anchor="w")
@@ -838,14 +893,12 @@ class InitialSetupView(tk.Frame):
             b.pack(side="left", padx=2, expand=True, fill="x")
             self.slot_btns[s] = b
 
-        # Main Wizard Card
         self.card = tk.Frame(self, bg=CARD_COLOR, padx=14, pady=8)
         self.card.pack(fill="both", expand=True, padx=12, pady=4)
 
         self.slot_title_lbl = tk.Label(self.card, text="", font=FONT_SUBHEADER, bg=CARD_COLOR, fg=TEXT_COLOR)
         self.slot_title_lbl.pack(anchor="w", pady=(0, 4))
 
-        # Step A: Spice Name, Common Spices Button, or Mark Empty
         self.name_row = tk.Frame(self.card, bg=CARD_COLOR)
         self.name_row.pack(fill="x", pady=4)
 
@@ -877,7 +930,6 @@ class InitialSetupView(tk.Frame):
         )
         self.empty_btn.pack(side="left", padx=4)
 
-        # Step B: Live Sensor Readout & Calibration
         self.sensor_box = tk.LabelFrame(self.card, text=" Load Cell Calibration ", font=FONT_BTN,
                                         bg=CARD_COLOR, fg=ACCENT_COLOR, padx=10, pady=6)
         self.sensor_box.pack(fill="both", expand=True, pady=4)
@@ -908,7 +960,6 @@ class InitialSetupView(tk.Frame):
                                  relief="flat", padx=10, pady=6, command=self.calibrate_current_sensor)
         self.cal_btn.pack(side="right", padx=2)
 
-        # Bottom Navigation Bar
         bottom = tk.Frame(self, bg=BG_COLOR)
         bottom.pack(fill="x", padx=12, pady=6)
 
@@ -1135,7 +1186,7 @@ class InitialSetupView(tk.Frame):
                 raise ValueError
             self.known_weight_var.set(str(int(known_g)))
         except ValueError:
-            messagebox.showwarning("Invalid Weight", "Enter a positive weight to the nearest whole gram (e.g., 64).")
+            messagebox.showwarning("Invalid Weight", "Enter a positive weight to the nearest whole gram.")
             return
 
         self.action_busy = True
@@ -1225,9 +1276,7 @@ class InitialSetupView(tk.Frame):
             )
         )
 
-# --- Load Cell Debug, Multi-Sensor Reader & Known-Weight Calibration View (Threaded) ---
 
-# --- Home View ---
 class HomeView(tk.Frame):
     def __init__(self, parent, controller):
         super().__init__(parent, bg=BG_COLOR)
@@ -1285,7 +1334,6 @@ class HomeView(tk.Frame):
         )
 
 
-# --- Individual Spices View (1 Hz Live Weight Updates) ---
 class IndividualSpicesView(tk.Frame):
     def __init__(self, parent, controller):
         super().__init__(parent, bg=BG_COLOR)
@@ -1295,21 +1343,26 @@ class IndividualSpicesView(tk.Frame):
         self.ui_job = None
         self.worker_thread = None
         self.slot_buttons = {}
+        self.remove_mode = False
 
         side = tk.Frame(self, bg=CARD_COLOR, width=150)
         side.pack(side="left", fill="y", padx=5, pady=5)
         side.pack_propagate(False)
 
-        create_nav_btn(side, "Home", lambda: controller.show_frame("HomeView")).pack(fill="x", pady=5, padx=5)
-        create_nav_btn(side, "Change Spice", lambda: controller.show_frame("ReplaceSpiceSelectView")).pack(fill="x", pady=5, padx=5)
-        create_nav_btn(side, "Move / Swap", lambda: controller.show_frame("MoveSpiceView"), bg="#37474F").pack(fill="x", pady=5, padx=5)
+        create_nav_btn(side, "Home", lambda: controller.show_frame("HomeView")).pack(fill="x", pady=4, padx=5)
+        create_nav_btn(side, "Add Spice", self.open_add_spice, bg=ACCENT_COLOR).pack(fill="x", pady=4, padx=5)
+        create_nav_btn(side, "Change Spice", lambda: controller.show_frame("ReplaceSpiceSelectView")).pack(fill="x", pady=4, padx=5)
+        create_nav_btn(side, "Move / Swap", lambda: controller.show_frame("MoveSpiceView"), bg="#37474F").pack(fill="x", pady=4, padx=5)
+        self.remove_btn = create_nav_btn(side, "Remove Spice", self.toggle_remove_mode, bg="#6A1B1A")
+        self.remove_btn.pack(fill="x", pady=4, padx=5)
 
         self.main_area = tk.Frame(self, bg=BG_COLOR)
         self.main_area.pack(side="right", fill="both", expand=True, padx=10, pady=8)
 
         top_bar = tk.Frame(self.main_area, bg=BG_COLOR)
         top_bar.pack(fill="x", pady=2)
-        tk.Label(top_bar, text="Select Spice to Dispense", font=FONT_HEADER, bg=BG_COLOR, fg=TEXT_COLOR).pack(side="left")
+        self.header_lbl = tk.Label(top_bar, text="Select Spice to Dispense", font=FONT_HEADER, bg=BG_COLOR, fg=TEXT_COLOR)
+        self.header_lbl.pack(side="left")
 
         self.tab_holder = tk.Frame(top_bar, bg=BG_COLOR)
         self.tab_holder.pack(side="right")
@@ -1320,7 +1373,6 @@ class IndividualSpicesView(tk.Frame):
         self._build_card_grid()
 
     def _build_card_grid(self):
-        """Creates the 8 slot buttons once so 1-second updates never destroy active buttons."""
         for w in self.cards_frame.winfo_children():
             w.destroy()
         self.slot_buttons.clear()
@@ -1338,7 +1390,43 @@ class IndividualSpicesView(tk.Frame):
             self.cards_frame.grid_rowconfigure(r, weight=1)
             self.slot_buttons[loc] = btn
 
+    def _find_first_empty_slot(self):
+        for loc in range(1, SLOTS_PER_LEVEL + 1):
+            name, _ = self.controller.get_spice_at(self.current_level, loc)
+            if is_empty_name(name):
+                return (self.current_level, loc)
+
+        for lvl in range(1, NUM_LEVELS + 1):
+            for loc in range(1, SLOTS_PER_LEVEL + 1):
+                name, _ = self.controller.get_spice_at(lvl, loc)
+                if is_empty_name(name):
+                    return (lvl, loc)
+
+        return None
+
+    def open_add_spice(self):
+        target_slot = self._find_first_empty_slot()
+        if not target_slot:
+            messagebox.showinfo("Rack Full", "All slots on the rack already have a spice assigned.")
+            return
+        self.on_hide()
+        self.controller.target_slot_to_replace = target_slot
+        self.controller.show_frame("ReplaceSpiceInputView")
+
+    def toggle_remove_mode(self):
+        self.remove_mode = not self.remove_mode
+        if self.remove_mode:
+            self.header_lbl.config(text="Tap a Spice to Remove", fg="#FF8A80")
+            self.remove_btn.config(text="Cancel Remove", bg=ALERT_COLOR)
+        else:
+            self.header_lbl.config(text="Select Spice to Dispense", fg=TEXT_COLOR)
+            self.remove_btn.config(text="Remove Spice", bg="#6A1B1A")
+        self._update_cards_in_place()
+
     def on_show(self):
+        self.remove_mode = False
+        self.header_lbl.config(text="Select Spice to Dispense", fg=TEXT_COLOR)
+        self.remove_btn.config(text="Remove Spice", bg="#6A1B1A")
         self.polling_active = True
         self.switch_level(self.current_level)
         if self.worker_thread is None or not self.worker_thread.is_alive():
@@ -1347,6 +1435,7 @@ class IndividualSpicesView(tk.Frame):
         self._schedule_ui_refresh()
 
     def on_hide(self):
+        self.remove_mode = False
         self.polling_active = False
         if self.ui_job:
             self.after_cancel(self.ui_job)
@@ -1374,32 +1463,60 @@ class IndividualSpicesView(tk.Frame):
         self._update_cards_in_place()
 
     def _update_cards_in_place(self):
+        labelled_slots = []
         for loc in range(1, SLOTS_PER_LEVEL + 1):
-            btn = self.slot_buttons.get(loc)
+            name, data = self.controller.get_spice_at(self.current_level, loc)
+            if not is_empty_name(name):
+                labelled_slots.append((loc, name, data))
+
+        for idx in range(1, SLOTS_PER_LEVEL + 1):
+            btn = self.slot_buttons.get(idx)
             if not btn:
                 continue
 
-            name, data = self.controller.get_spice_at(self.current_level, loc)
-            empty = is_empty_name(name)
-            s_key = slot_sensor_key(self.current_level, loc)
-            cal_ok = self.controller.is_sensor_calibrated(s_key)
-
-            if empty:
-                display_text = f"L{self.current_level} - Slot {loc}\n[EMPTY]"
-                btn_bg = "#222222"
-                btn_state = "disabled"
-            else:
+            if idx <= len(labelled_slots):
+                loc, name, data = labelled_slots[idx - 1]
+                s_key = slot_sensor_key(self.current_level, loc)
+                cal_ok = self.controller.is_sensor_calibrated(s_key)
                 cal_tag = f"{data['weight']:.1f}g" if cal_ok else "0.0g (Uncal)"
-                display_text = f"L{self.current_level} - Slot {loc}\n{name}\n\n{cal_tag}"
-                btn_bg = CARD_COLOR
-                btn_state = "normal"
 
-            btn.config(text=display_text, bg=btn_bg, state=btn_state)
+                if self.remove_mode:
+                    display_text = f"REMOVE\n{name}\n(L{self.current_level}-S{loc})"
+                    btn_bg = "#5D1919"
+                else:
+                    display_text = f"L{self.current_level} - Slot {loc}\n{name}\n\n{cal_tag}"
+                    btn_bg = CARD_COLOR
+
+                btn.config(
+                    text=display_text,
+                    bg=btn_bg,
+                    relief="ridge",
+                    bd=2,
+                    state="normal",
+                    command=lambda s=loc: self._on_slot_clicked(s)
+                )
+            else:
+                btn.config(text="", bg=BG_COLOR, relief="flat", bd=0, state="disabled")
 
     def _on_slot_clicked(self, loc):
         name, _ = self.controller.get_spice_at(self.current_level, loc)
-        if name and not is_empty_name(name):
-            self.select_spice(name)
+        if not name or is_empty_name(name):
+            return
+
+        if self.remove_mode:
+            confirm = messagebox.askyesno(
+                "Remove Spice",
+                f"Remove '{name}' from Level {self.current_level}, Slot {loc} and set the slot to EMPTY?"
+            )
+            if confirm:
+                self.controller.remove_spice_at(self.current_level, loc)
+                self.remove_mode = False
+                self.header_lbl.config(text="Select Spice to Dispense", fg=TEXT_COLOR)
+                self.remove_btn.config(text="Remove Spice", bg="#6A1B1A")
+                self._update_cards_in_place()
+            return
+
+        self.select_spice(name)
 
     def select_spice(self, name):
         self.on_hide()
@@ -1407,7 +1524,7 @@ class IndividualSpicesView(tk.Frame):
         self.controller.selected_is_seasoning = False
         self.controller.show_frame("DispensePrepView")
 
-# --- Change / Replace Spice Workflow ---
+
 class ReplaceSpiceSelectView(tk.Frame):
     def __init__(self, parent, controller):
         super().__init__(parent, bg=BG_COLOR)
@@ -1547,7 +1664,8 @@ class ReplaceSpiceInputView(tk.Frame):
     def _on_save_done(self):
         self.save_btn.config(state="normal", text="Save & Read Sensor")
         self.controller.show_frame("IndividualSpicesView")
-# --- Move / Swap Spice View ---
+
+
 class MoveSpiceView(tk.Frame):
     def __init__(self, parent, controller):
         super().__init__(parent, bg=BG_COLOR)
@@ -1690,26 +1808,85 @@ class MoveSpiceView(tk.Frame):
         self.controller.show_frame("IndividualSpicesView")
 
 
-# --- Seasonings Hub & Creator ---
 class SeasoningsView(tk.Frame):
     def __init__(self, parent, controller):
         super().__init__(parent, bg=BG_COLOR)
         self.controller = controller
+        self.mode = "DISPENSE"
+        self.swap_source = None
 
         side = tk.Frame(self, bg=CARD_COLOR, width=150)
         side.pack(side="left", fill="y", padx=5, pady=5)
         side.pack_propagate(False)
-        create_nav_btn(side, "Home", lambda: controller.show_frame("HomeView")).pack(fill="x", pady=6, padx=5)
-        create_nav_btn(side, "+ Add New", lambda: controller.show_frame("SeasoningSelectSpicesView"), bg=ACCENT_COLOR).pack(fill="x", pady=6, padx=5)
+        create_nav_btn(side, "Home", lambda: controller.show_frame("HomeView")).pack(fill="x", pady=3, padx=5)
+        create_nav_btn(side, "+ Add New", self.start_new_mixture, bg=ACCENT_COLOR).pack(fill="x", pady=3, padx=5)
+        self.swap_btn = create_nav_btn(side, "Swap Order", lambda: self.toggle_mode("SWAP"), bg="#37474F")
+        self.swap_btn.pack(fill="x", pady=3, padx=5)
+        self.edit_btn = create_nav_btn(side, "Edit", lambda: self.toggle_mode("EDIT"), bg="#2E7D32")
+        self.edit_btn.pack(fill="x", pady=3, padx=5)
+        self.remove_btn = create_nav_btn(side, "Remove Mix", lambda: self.toggle_mode("REMOVE"), bg="#6A1B1A")
+        self.remove_btn.pack(fill="x", pady=3, padx=5)
 
         self.body = tk.Frame(self, bg=BG_COLOR)
         self.body.pack(side="right", fill="both", expand=True, padx=10, pady=10)
 
+    def start_new_mixture(self):
+        self.mode = "DISPENSE"
+        self.swap_source = None
+        self.controller.editing_mixture_name = None
+        self.controller.temp_seasoning_spices = []
+        self.controller.temp_seasoning_ratios = {}
+        self.controller.show_frame("SeasoningSelectSpicesView")
+
+    def toggle_mode(self, target_mode):
+        self.swap_source = None
+        if self.mode == target_mode:
+            self.mode = "DISPENSE"
+        else:
+            self.mode = target_mode
+        self.render_mixtures()
+
     def on_show(self):
+        self.mode = "DISPENSE"
+        self.swap_source = None
+        self.controller.editing_mixture_name = None
+        self.render_mixtures()
+
+    def render_mixtures(self):
         for w in self.body.winfo_children():
             w.destroy()
 
-        tk.Label(self.body, text="Pre-Mixed Seasoning Blends", font=FONT_HEADER, bg=BG_COLOR, fg=TEXT_COLOR).pack(anchor="w", pady=5)
+        self.swap_btn.config(
+            text="Cancel Swap" if self.mode == "SWAP" else "Swap Order",
+            bg=ALERT_COLOR if self.mode == "SWAP" else "#37474F"
+        )
+        self.edit_btn.config(
+            text="Cancel Edit" if self.mode == "EDIT" else "Edit",
+            bg=ALERT_COLOR if self.mode == "EDIT" else "#2E7D32"
+        )
+        self.remove_btn.config(
+            text="Cancel Remove" if self.mode == "REMOVE" else "Remove Mix",
+            bg=ALERT_COLOR if self.mode == "REMOVE" else "#6A1B1A"
+        )
+
+        if self.mode == "SWAP":
+            if not self.swap_source:
+                header_text = "Step 1: Tap First Mixture to Swap"
+            else:
+                header_text = f"Step 2: Tap Second Mixture to Swap with '{self.swap_source}'"
+            header_fg = "#FFD54F"
+        elif self.mode == "EDIT":
+            header_text = "Tap a Mixture to Edit"
+            header_fg = "#81C784"
+        elif self.mode == "REMOVE":
+            header_text = "Tap a Mixture to Remove"
+            header_fg = "#FF8A80"
+        else:
+            header_text = "Pre-Mixed Seasoning Blends"
+            header_fg = TEXT_COLOR
+
+        tk.Label(self.body, text=header_text, font=FONT_HEADER, bg=BG_COLOR, fg=header_fg).pack(anchor="w", pady=5)
+
         cards = tk.Frame(self.body, bg=BG_COLOR)
         cards.pack(fill="both", expand=True)
 
@@ -1719,22 +1896,41 @@ class SeasoningsView(tk.Frame):
             missing = self.controller.get_missing_ingredients(name)
 
             ing_preview = ", ".join(ingredients[:3]) + ("..." if len(ingredients) > 3 else "")
-            if missing:
-                status_line = f"Missing: {', '.join(missing)}"
+            if self.mode == "SWAP":
+                if name == self.swap_source:
+                    status_line = "Selected (#1) — Tap another to swap"
+                    fg_color = "#FFFFFF"
+                    card_bg = ACCENT_COLOR
+                else:
+                    status_line = f"Tap to Swap ({ing_preview})"
+                    fg_color = "#FFE082"
+                    card_bg = "#2C2618"
+            elif self.mode == "EDIT":
+                status_line = f"Tap to Edit ({ing_preview})"
+                fg_color = "#81C784"
+                card_bg = "#1B3320"
+            elif self.mode == "REMOVE":
+                status_line = f"Tap to Remove ({ing_preview})"
                 fg_color = "#FF8A80"
+                card_bg = "#3A1818"
             else:
-                status_line = f"Ingredients: {ing_preview}"
-                fg_color = TEXT_COLOR
+                card_bg = CARD_COLOR
+                if missing:
+                    status_line = f"Missing: {', '.join(missing)}"
+                    fg_color = "#FF8A80"
+                else:
+                    status_line = f"Ingredients: {ing_preview}"
+                    fg_color = TEXT_COLOR
 
             btn = tk.Button(
                 cards,
                 text=f"{name}\n\n{status_line}",
                 font=FONT_BTN,
-                bg=CARD_COLOR,
+                bg=card_bg,
                 fg=fg_color,
                 relief="ridge",
                 wraplength=185,
-                command=lambda s=name: self.dispense_seasoning(s)
+                command=lambda s=name: self.on_mixture_clicked(s)
             )
             btn.grid(row=row, column=col, padx=6, pady=6, sticky="nsew")
             cards.grid_columnconfigure(col, weight=1)
@@ -1743,6 +1939,54 @@ class SeasoningsView(tk.Frame):
             if col > 2:
                 col = 0
                 row += 1
+
+    def on_mixture_clicked(self, name):
+        if self.mode == "SWAP":
+            if not self.swap_source:
+                self.swap_source = name
+                self.render_mixtures()
+                return
+
+            if name == self.swap_source:
+                self.swap_source = None
+                self.render_mixtures()
+                return
+
+            keys = list(self.controller.seasonings.keys())
+            i = keys.index(self.swap_source)
+            j = keys.index(name)
+            keys[i], keys[j] = keys[j], keys[i]
+
+            self.controller.seasonings = {
+                k: self.controller.seasonings[k] for k in keys
+            }
+            self.controller.save_config()
+
+            self.swap_source = None
+            self.mode = "DISPENSE"
+            self.render_mixtures()
+            return
+
+        if self.mode == "EDIT":
+            self.mode = "DISPENSE"
+            self.swap_source = None
+            recipe = self.controller.seasonings.get(name, {})
+            self.controller.editing_mixture_name = name
+            self.controller.temp_seasoning_spices = list(recipe.keys())
+            self.controller.temp_seasoning_ratios = dict(recipe)
+            self.controller.show_frame("SeasoningSelectSpicesView")
+            return
+
+        if self.mode == "REMOVE":
+            confirm = messagebox.askyesno("Remove Mixture", f"Delete mixture '{name}'?")
+            if confirm:
+                self.controller.remove_mixture(name)
+            self.mode = "DISPENSE"
+            self.swap_source = None
+            self.render_mixtures()
+            return
+
+        self.dispense_seasoning(name)
 
     def dispense_seasoning(self, name):
         self.controller.selected_item = name
@@ -1771,7 +2015,8 @@ class SeasoningSelectSpicesView(tk.Frame):
 
         top_bar = tk.Frame(self.body, bg=BG_COLOR)
         top_bar.pack(fill="x", pady=2)
-        tk.Label(top_bar, text="Select Spices for Blend", font=FONT_HEADER, bg=BG_COLOR, fg=TEXT_COLOR).pack(side="left")
+        self.header_lbl = tk.Label(top_bar, text="Select Spices for Blend", font=FONT_HEADER, bg=BG_COLOR, fg=TEXT_COLOR)
+        self.header_lbl.pack(side="left")
 
         self.tab_holder = tk.Frame(top_bar, bg=BG_COLOR)
         self.tab_holder.pack(side="right")
@@ -1780,7 +2025,19 @@ class SeasoningSelectSpicesView(tk.Frame):
         self.cards.pack(fill="both", expand=True, pady=5)
 
     def on_show(self):
-        self.selected_spices.clear()
+        editing_name = getattr(self.controller, "editing_mixture_name", None)
+        if editing_name:
+            self.header_lbl.config(text=f"Edit Spices: {editing_name}")
+            existing_spices = getattr(self.controller, "temp_seasoning_spices", [])
+            matched = set()
+            for ing in existing_spices:
+                loaded_key = self.controller.get_loaded_spice_key(ing)
+                matched.add(loaded_key if loaded_key else ing)
+            self.selected_spices = matched
+        else:
+            self.header_lbl.config(text="Select Spices for Blend")
+            self.selected_spices.clear()
+
         self.current_level = 1
         self.switch_level(1)
 
@@ -1795,24 +2052,32 @@ class SeasoningSelectSpicesView(tk.Frame):
 
         self.selected_lbl.config(text=f"Selected: {len(self.selected_spices)}")
 
+        labelled_spices = []
         for loc in range(1, SLOTS_PER_LEVEL + 1):
-            r = 0 if loc <= 4 else 1
-            c = (loc - 1) % 4
             name, _ = self.controller.get_spice_at(self.current_level, loc)
-            empty = is_empty_name(name)
-            is_sel = name in self.selected_spices
+            if not is_empty_name(name):
+                labelled_spices.append(name)
 
-            btn_bg = "#222222" if empty else (ACCENT_COLOR if is_sel else CARD_COLOR)
-            disp = "EMPTY" if empty else name
+        for idx in range(SLOTS_PER_LEVEL):
+            r = 0 if idx < 4 else 1
+            c = idx % 4
 
-            btn = tk.Button(
-                self.cards, text=disp, font=FONT_BTN,
-                bg=btn_bg,
-                fg="#777" if empty else TEXT_COLOR,
-                state="disabled" if empty else "normal",
-                relief="groove", wraplength=130,
-                command=lambda n=name: self.toggle_selection(n)
-            )
+            if idx < len(labelled_spices):
+                name = labelled_spices[idx]
+                is_sel = name in self.selected_spices
+                btn = tk.Button(
+                    self.cards, text=name, font=FONT_BTN,
+                    bg=ACCENT_COLOR if is_sel else CARD_COLOR,
+                    fg=TEXT_COLOR,
+                    relief="groove", wraplength=130,
+                    command=lambda n=name: self.toggle_selection(n)
+                )
+            else:
+                btn = tk.Button(
+                    self.cards, text="", font=FONT_BTN,
+                    bg=BG_COLOR, fg=BG_COLOR, relief="flat", state="disabled"
+                )
+
             btn.grid(row=r, column=c, padx=5, pady=5, sticky="nsew")
             self.cards.grid_columnconfigure(c, weight=1)
             self.cards.grid_rowconfigure(r, weight=1)
@@ -1844,6 +2109,7 @@ class SeasoningRatiosView(tk.Frame):
         side.pack_propagate(False)
         create_nav_btn(side, "Back", lambda: controller.show_frame("SeasoningSelectSpicesView")).pack(fill="x", pady=6, padx=5)
         create_nav_btn(side, "Save Blend", self.save_blend, bg=ACCENT_COLOR).pack(fill="x", pady=6, padx=5)
+        self.delete_btn = create_nav_btn(side, "Delete Mix", self.delete_current_blend, bg="#6A1B1A")
 
         self.body = tk.Frame(self, bg=BG_COLOR)
         self.body.pack(side="right", fill="both", expand=True, padx=10, pady=5)
@@ -1852,7 +2118,16 @@ class SeasoningRatiosView(tk.Frame):
         for w in self.body.winfo_children():
             w.destroy()
         self.sliders.clear()
-        self.name_var.set("Custom Blend")
+
+        editing_name = getattr(self.controller, "editing_mixture_name", None)
+        existing_ratios = getattr(self.controller, "temp_seasoning_ratios", {})
+
+        if editing_name:
+            self.name_var.set(editing_name)
+            self.delete_btn.pack(fill="x", pady=6, padx=5)
+        else:
+            self.name_var.set("Custom Blend")
+            self.delete_btn.pack_forget()
 
         top = tk.Frame(self.body, bg=BG_COLOR)
         top.pack(fill="x", pady=4)
@@ -1872,9 +2147,30 @@ class SeasoningRatiosView(tk.Frame):
 
             scale = tk.Scale(row, from_=1, to=10, orient="horizontal", bg=CARD_COLOR, fg="white",
                              troughcolor="#333", highlightthickness=0)
-            scale.set(5)
+
+            matched_ratio = None
+            for k, v in existing_ratios.items():
+                if k.lower() == name.lower():
+                    matched_ratio = float(v)
+                    break
+
+            if matched_ratio is not None and matched_ratio > 0:
+                initial_val = max(1, min(10, int(round(matched_ratio * 10))))
+            else:
+                initial_val = 5
+
+            scale.set(initial_val)
             scale.pack(side="left", fill="x", expand=True, padx=10)
             self.sliders[name] = scale
+
+    def delete_current_blend(self):
+        editing_name = getattr(self.controller, "editing_mixture_name", None)
+        if not editing_name:
+            return
+        if messagebox.askyesno("Delete Mixture", f"Delete mixture '{editing_name}'?"):
+            self.controller.remove_mixture(editing_name)
+            self.controller.editing_mixture_name = None
+            self.controller.show_frame("SeasoningsView")
 
     def save_blend(self):
         blend_name = self.name_var.get().strip()
@@ -1882,15 +2178,33 @@ class SeasoningRatiosView(tk.Frame):
             messagebox.showwarning("Name Missing", "Please provide a name for the blend.")
             return
 
+        editing_name = getattr(self.controller, "editing_mixture_name", None)
+
+        if blend_name in self.controller.seasonings and blend_name != editing_name:
+            if not messagebox.askyesno("Overwrite Mixture", f"A mixture named '{blend_name}' already exists. Overwrite it?"):
+                return
+
         total_parts = sum(s.get() for s in self.sliders.values())
         ratios = {spice_name: round(slider.get() / total_parts, 4) for spice_name, slider in self.sliders.items()}
 
-        self.controller.seasonings[blend_name] = ratios
+        if editing_name and editing_name in self.controller.seasonings:
+            rebuilt = {}
+            for k, v in self.controller.seasonings.items():
+                if k == editing_name:
+                    rebuilt[blend_name] = ratios
+                elif k != blend_name:
+                    rebuilt[k] = v
+            self.controller.seasonings = rebuilt
+            if self.controller.selected_item == editing_name and self.controller.selected_is_seasoning:
+                self.controller.selected_item = blend_name
+        else:
+            self.controller.seasonings[blend_name] = ratios
+
+        self.controller.editing_mixture_name = None
         self.controller.save_config()
         self.controller.show_frame("SeasoningsView")
 
 
-# --- Dispense Prep View (Bottom-Cup Driven Verification) ---
 class DispensePrepView(tk.Frame):
     def __init__(self, parent, controller):
         super().__init__(parent, bg=BG_COLOR)
@@ -1951,7 +2265,7 @@ class DispensePrepView(tk.Frame):
         if not self.controller.selected_is_seasoning and item in self.controller.spices:
             d = self.controller.spices[item]
             self.loc_lbl.config(
-                text=f"Slot: Level {d['level']}, Slot {d['location']} | Bottom Cup Sensor: {base_status}"
+                text=f"Slot: Level {d['level']}, Slot {d['location']} | Available: {d.get('weight', 0.0):.1f}g | Bottom Cup Sensor: {base_status}"
             )
         else:
             blend = self.controller.seasonings.get(item, {})
@@ -1985,6 +2299,54 @@ class DispensePrepView(tk.Frame):
             self.after_cancel(self.hold_job)
             self.hold_job = None
 
+    def _resolve_dispense_targets(self, target_grams):
+        if spice_backend.HW_CONNECTED and not self.controller.is_sensor_calibrated("BASE"):
+            raise RuntimeError("Main Dispensing Cup (BASE) sensor is not calibrated! Please calibrate it in Settings.")
+
+        if not self.controller.selected_is_seasoning:
+            spice_name = self.controller.selected_item
+            loaded_key = self.controller.get_loaded_spice_key(spice_name)
+            if not loaded_key:
+                raise InsufficientSpiceError(f"Missing Ingredient: {spice_name} is not loaded on the rack.")
+
+            avail_g = float(self.controller.spices[loaded_key].get("weight", 0.0))
+            if avail_g <= 0.0:
+                raise InsufficientSpiceError(f"'{loaded_key}' has 0.0g available.")
+            if target_grams > avail_g:
+                raise InsufficientSpiceError(
+                    f"Requested {target_grams:.1f}g of '{loaded_key}', but only {avail_g:.1f}g is available."
+                )
+
+            return {loaded_key: round(target_grams, 2)}
+
+        blend = self.controller.seasonings.get(self.controller.selected_item, {})
+        missing_ingredients = []
+        shortages = []
+        resolved_targets = {}
+
+        for ingredient_name, ratio in blend.items():
+            needed = round(target_grams * float(ratio), 2)
+            loaded_key = self.controller.get_loaded_spice_key(ingredient_name)
+            if not loaded_key:
+                missing_ingredients.append(ingredient_name)
+            elif needed > 0:
+                avail_g = float(self.controller.spices[loaded_key].get("weight", 0.0))
+                if needed > avail_g:
+                    shortages.append(f"{loaded_key}: need {needed:.1f}g, only {avail_g:.1f}g available")
+                else:
+                    resolved_targets[loaded_key] = needed
+
+        if missing_ingredients:
+            raise InsufficientSpiceError(f"Missing Ingredient(s): {', '.join(missing_ingredients)}")
+
+        if shortages:
+            raise InsufficientSpiceError("Insufficient spice for mixture:\n• " + "\n• ".join(shortages))
+
+        if not resolved_targets:
+            raise ValueError("Blend has no valid ingredient targets.")
+
+        return resolved_targets
+
     def verify_and_dispense(self):
         if self.verifying:
             return
@@ -1994,64 +2356,29 @@ class DispensePrepView(tk.Frame):
         target_grams = self.grams
 
         def _verify_worker():
-            # Require the bottom cup sensor to be calibrated when hardware is connected
-            if spice_backend.HW_CONNECTED and not self.controller.is_sensor_calibrated("BASE"):
-                self.after(0, lambda: self._finish_verify(
-                    error="Main Dispensing Cup (BASE) sensor is not calibrated! Please calibrate it in Settings."
-                ))
-                return
-
-            if not self.controller.selected_is_seasoning:
-                spice_name = self.controller.selected_item
-                loaded_key = self.controller.get_loaded_spice_key(spice_name)
-                if not loaded_key:
-                    self.after(0, lambda: self._finish_verify(
-                        error=f"Missing Ingredient: {spice_name} is not loaded on the rack!"
-                    ))
-                    return
-                self.after(0, lambda: self._finish_verify(targets={loaded_key: round(target_grams, 2)}))
-                return
-
-            # Seasoning Blend: resolve all ingredients and compute target grams per spice
-            blend = self.controller.seasonings.get(self.controller.selected_item, {})
-            missing_ingredients = []
-            resolved_targets = {}
-
-            for ingredient_name, ratio in blend.items():
-                needed = round(target_grams * float(ratio), 2)
-                loaded_key = self.controller.get_loaded_spice_key(ingredient_name)
-                if not loaded_key:
-                    missing_ingredients.append(ingredient_name)
-                elif needed > 0:
-                    resolved_targets[loaded_key] = needed
-
-            if missing_ingredients:
-                self.after(0, lambda: self._finish_verify(
-                    error=f"Cannot Dispense — Missing Ingredient(s): {', '.join(missing_ingredients)}"
-                ))
-                return
-
-            if not resolved_targets:
-                self.after(0, lambda: self._finish_verify(
-                    error="Cannot Dispense — Blend has no valid ingredient targets."
-                ))
-                return
-
-            self.after(0, lambda: self._finish_verify(targets=resolved_targets))
+            try:
+                targets = self._resolve_dispense_targets(target_grams)
+            except InsufficientSpiceError as exc:
+                self.after(0, lambda err=str(exc): self._finish_verify(error=err, show_popup=True))
+            except Exception as exc:
+                self.after(0, lambda err=str(exc): self._finish_verify(error=err, show_popup=False))
+            else:
+                self.after(0, lambda t=targets: self._finish_verify(targets=t))
 
         threading.Thread(target=_verify_worker, daemon=True).start()
 
-    def _finish_verify(self, targets=None, error=None):
+    def _finish_verify(self, targets=None, error=None, show_popup=False):
         self.verifying = False
         self.dispense_btn.config(state="normal", text="DISPENSE")
         if error:
             self.error_lbl.config(text=error)
+            if show_popup:
+                messagebox.showerror("Insufficient Spice", error)
             return
         self.controller.active_dispense_targets = targets
         self.controller.show_frame("DispensingProgressView")
 
 
-# --- Closed-Loop Bottom-Cup Sensor & Continuous Stepper Motor Dispensing View ---
 class DispensingProgressView(tk.Frame):
     def __init__(self, parent, controller):
         super().__init__(parent, bg=BG_COLOR)
@@ -2121,18 +2448,14 @@ class DispensingProgressView(tk.Frame):
             self.progress_state[spice_name] = {
                 "dispensed": 0.0,
                 "pct": 0.0,
-                "status": "pending"  # "pending", "active", "done"
+                "status": "pending"
             }
 
-        # Force layout calculation so canvas width/height are > 1 immediately
         self.update_idletasks()
         for spice_name in queue_keys:
             self.draw_progress(spice_name)
 
-        # Start periodic UI refresh on the main thread (every 80ms)
         self._ui_refresh_loop()
-
-        # Start hardware dispensing worker thread
         threading.Thread(target=self._dispense_worker, args=(queue_keys,), daemon=True).start()
 
     def draw_progress(self, spice_name):
@@ -2163,7 +2486,6 @@ class DispensingProgressView(tk.Frame):
         if fill_h > 0:
             canvas.create_rectangle(0, h - fill_h, w, h, fill=color, outline="")
 
-        # Draw percentage text centered on the bar
         canvas.create_text(
             w // 2, h // 2,
             text=f"{int(round(pct))}%",
@@ -2179,11 +2501,9 @@ class DispensingProgressView(tk.Frame):
         if self.cancel_requested:
             return
 
-        # Redraw all bars from latest shared state
         for spice_name in self.bars:
             self.draw_progress(spice_name)
 
-        # Update header title and subtitle for the currently active spice
         if self.active_spice and self.active_spice in self.bars:
             bar = self.bars[self.active_spice]
             st = self.progress_state[self.active_spice]
@@ -2199,13 +2519,7 @@ class DispensingProgressView(tk.Frame):
             self.ui_job = self.after(80, self._ui_refresh_loop)
 
     def _dispense_worker(self, queue_keys):
-        """
-        Dispenses each spice in queue_keys sequentially based on the weight gain
-        measured by the bottom cup (BASE_DT_PIN). Uses cumulative cup weight tracking
-        and switches immediately to the next spice as soon as target_g is reached.
-        """
         try:
-            # 1. Take the initial empty/starting tare of the bottom cup ONCE before the blend starts
             cup_tare_g = 0.0
             if spice_backend.HW_CONNECTED:
                 samples = []
@@ -2235,17 +2549,13 @@ class DispensingProgressView(tk.Frame):
                 self.active_spice = spice_name
                 self.progress_state[spice_name]["status"] = "active"
 
-                # 2. Ensure previous motor rotation is completely stopped before switching slots
                 stepperMotor.stop_motor()
                 spice_backend.set_rumble(False)
                 time.sleep(0.08)
 
-                # 3. Route level token & MUX selector to the next spice's slot
                 spice_backend.select_hardware_slot(lvl, loc)
-                # Wait 0.45s so the HX711 finishes its 4-sample settling period after SCK reset
                 time.sleep(0.45 if spice_backend.HW_CONNECTED else 0.05)
 
-                # Refresh baseline for THIS spice after slot switch settling
                 spice_start_cup_g = cup_tare_g + cumulative_dispensed_prior
                 if spice_backend.HW_CONNECTED:
                     settled_val = self.controller.read_base_cup_unclamped_grams(readings=2)
@@ -2255,7 +2565,6 @@ class DispensingProgressView(tk.Frame):
 
                 dispensed_g = 0.0
 
-                # 4. Start continuous stepper rotation + rumble agitator for this spice
                 stepperMotor.clear_stop()
                 spice_backend.set_rumble(True)
                 stepperMotor.start_continuous(delay=0.0012)
@@ -2263,7 +2572,6 @@ class DispensingProgressView(tk.Frame):
                 try:
                     while not self.cancel_requested:
                         if spice_backend.HW_CONNECTED:
-                            # Use single-sample reads (readings=1) for fast 10Hz responsiveness
                             reading = self.controller.read_base_cup_unclamped_grams(readings=1)
                             if reading is None:
                                 time.sleep(0.02)
@@ -2272,12 +2580,9 @@ class DispensingProgressView(tk.Frame):
                             self.current_cup_g = reading
                             delta_g = round(reading - spice_start_cup_g, 2)
 
-                            # Ignore impossible huge noise spikes (> target_g + 25g)
                             if delta_g > (target_g + 25.0):
                                 continue
 
-                            # Keep the highest valid dispensed reading seen so vibration dips
-                            # don't prevent the bar from reaching 100% and advancing
                             if delta_g > dispensed_g:
                                 dispensed_g = delta_g
                                 data["weight"] = max(0.0, round(initial_canister_weight - dispensed_g, 2))
@@ -2292,21 +2597,24 @@ class DispensingProgressView(tk.Frame):
                         self.progress_state[spice_name]["dispensed"] = min(dispensed_g, target_g)
                         self.progress_state[spice_name]["pct"] = pct
 
-                        # Advance immediately once dispensed_g reaches target_g (within 0.03g float tolerance)
                         if dispensed_g >= (target_g - 0.03):
                             break
                 finally:
-                    # Immediately stop motor and agitator so we can switch to the next spice
                     stepperMotor.stop_motor()
                     spice_backend.set_rumble(False)
+                    time.sleep(0.05)
 
                 if not self.cancel_requested:
+                    # Re-assert level token and DEMUX bits while keeping SCK intact before backspinning
+                    spice_backend.select_hardware_slot(lvl, loc, reset_sck=False)
+                    time.sleep(0.03)
+                    spice_backend.release_gear_tension(steps=250, delay=0.0012)
+
                     cumulative_dispensed_prior += target_g
                     self.progress_state[spice_name]["dispensed"] = target_g
                     self.progress_state[spice_name]["pct"] = 100.0
                     self.progress_state[spice_name]["status"] = "done"
 
-                # Brief pause between spices so falling granules settle into the bottom cup
                 if not self.cancel_requested and idx < len(queue_keys) - 1:
                     time.sleep(0.3)
 
@@ -2319,6 +2627,7 @@ class DispensingProgressView(tk.Frame):
 
             if not self.cancel_requested:
                 self.after(0, self.complete_dispense)
+
     def cancel_dispense(self):
         if self.cancel_requested:
             return
@@ -2352,7 +2661,6 @@ class DispensingProgressView(tk.Frame):
         self.controller.show_frame("HomeView")
 
 
-# --- Dedicated Current Capacity View (1 Hz Live Weight Updates) ---
 class CapacityView(tk.Frame):
     def __init__(self, parent, controller):
         super().__init__(parent, bg=BG_COLOR)
@@ -2387,7 +2695,6 @@ class CapacityView(tk.Frame):
         self._build_rack_columns()
 
     def _build_rack_columns(self):
-        """Builds the 8 canister columns and canvas bar items once."""
         for w in self.rack.winfo_children():
             w.destroy()
         self.slot_widgets.clear()
@@ -2439,7 +2746,6 @@ class CapacityView(tk.Frame):
                 stop_check=lambda: (not self.polling_active or self.current_level != lvl),
                 on_slot_updated=self._update_rack_in_place
             )
-            # Short sleep between full level scans so each active canister updates ~1x/sec
             for _ in range(10):
                 if not self.polling_active:
                     break
@@ -2488,7 +2794,6 @@ class CapacityView(tk.Frame):
             bar_color = "#333333" if (empty or not is_cal) else (ALERT_COLOR if pct < 20 else SUCCESS_COLOR)
             fill_h = int(h * (pct / 100.0))
 
-            # Update existing rectangle coordinates and color in-place
             canvas.coords(bar_id, 0, h - fill_h, w, h)
             canvas.itemconfig(bar_id, fill=bar_color)
 
@@ -2514,12 +2819,8 @@ class CapacityView(tk.Frame):
             )
         )
 
+
 class MotorPurgeModal(tk.Frame):
-    """
-    Touch-friendly modal overlay for purging/cleaning and testing motors
-    through the Level Flip-Flop Shift Register (TOKEN/PULSE/CNT_RST) and
-    3-bit DEMUX (MUX_B0..B2).
-    """
     def __init__(self, parent, controller):
         root = parent.winfo_toplevel()
         super().__init__(root, bg="#000000")
@@ -2535,7 +2836,6 @@ class MotorPurgeModal(tk.Frame):
         self.place(x=0, y=0, relwidth=1.0, relheight=1.0)
         self.tkraise()
 
-        # --- Top Bar ---
         top_bar = tk.Frame(self, bg="#1A1A1A", padx=12, pady=8)
         top_bar.pack(fill="x", padx=10, pady=(10, 4))
 
@@ -2550,11 +2850,9 @@ class MotorPurgeModal(tk.Frame):
         )
         self.close_btn.pack(side="right")
 
-        # --- Main Card ---
         body = tk.Frame(self, bg=CARD_COLOR, bd=2, relief="ridge", padx=12, pady=8)
         body.pack(fill="both", expand=True, padx=10, pady=(2, 10))
 
-        # 1. Level Selector (Flip-Flop Shift Register)
         lvl_row = tk.Frame(body, bg=CARD_COLOR)
         lvl_row.pack(fill="x", pady=4)
         tk.Label(
@@ -2571,7 +2869,6 @@ class MotorPurgeModal(tk.Frame):
             b.pack(side="left", padx=4, expand=True, fill="x")
             self.lvl_btns[lvl] = b
 
-        # 2. Slot Selector (3-Bit DEMUX 000..111)
         slot_row = tk.Frame(body, bg=CARD_COLOR)
         slot_row.pack(fill="x", pady=4)
         tk.Label(
@@ -2588,7 +2885,6 @@ class MotorPurgeModal(tk.Frame):
             b.pack(side="left", padx=2, expand=True, fill="x")
             self.slot_btns[s] = b
 
-        # 3. Selected Slot & Hardware Routing Status Box
         info_box = tk.Frame(body, bg="#161616", padx=10, pady=8)
         info_box.pack(fill="x", pady=6)
 
@@ -2602,7 +2898,6 @@ class MotorPurgeModal(tk.Frame):
         )
         self.hw_route_lbl.pack(fill="x", pady=(2, 0))
 
-        # Rumble toggle option during purge
         opt_row = tk.Frame(body, bg=CARD_COLOR)
         opt_row.pack(fill="x", pady=2)
         tk.Checkbutton(
@@ -2612,7 +2907,6 @@ class MotorPurgeModal(tk.Frame):
             activebackground=CARD_COLOR, activeforeground=ACCENT_COLOR
         ).pack(side="left")
 
-        # 4. Action Buttons (Single Slot vs Batch Purge)
         actions_grid = tk.Frame(body, bg=CARD_COLOR)
         actions_grid.pack(fill="both", expand=True, pady=6)
 
@@ -2649,7 +2943,6 @@ class MotorPurgeModal(tk.Frame):
         actions_grid.grid_rowconfigure(0, weight=1)
         actions_grid.grid_rowconfigure(1, weight=1)
 
-        # 5. Stop / Emergency Cancel Button
         self.stop_btn = tk.Button(
             body, text="STOP MOTOR & CLEAR FLIP-FLOPS", font=FONT_BTN,
             bg=ALERT_COLOR, fg="white", relief="flat", height=2,
@@ -2728,6 +3021,10 @@ class MotorPurgeModal(tk.Frame):
                 if use_rumble:
                     spice_backend.set_rumble(True)
                 stepperMotor.rotate_motor(steps, delay=0.0012)
+                time.sleep(0.05)
+                spice_backend.select_hardware_slot(lvl, loc, reset_sck=False)
+                time.sleep(0.03)
+                spice_backend.release_gear_tension(steps=250, delay=0.0012)
             finally:
                 spice_backend.stop_dispensing_hardware()
                 self.after(0, self._on_purge_finished)
@@ -2802,6 +3099,10 @@ class MotorPurgeModal(tk.Frame):
                         spice_backend.set_rumble(True)
                     stepperMotor.rotate_motor(4096, delay=0.0012)
                     spice_backend.set_rumble(False)
+                    time.sleep(0.05)
+                    spice_backend.select_hardware_slot(lvl, loc, reset_sck=False)
+                    time.sleep(0.03)
+                    spice_backend.release_gear_tension(steps=250, delay=0.0012)
                     time.sleep(0.15)
             finally:
                 spice_backend.stop_dispensing_hardware()
@@ -2833,7 +3134,6 @@ class MotorPurgeModal(tk.Frame):
         self.destroy()
 
 
-# --- Settings View ---
 class SettingsView(tk.Frame):
     def __init__(self, parent, controller):
         super().__init__(parent, bg=BG_COLOR)
@@ -2900,10 +3200,9 @@ class SettingsView(tk.Frame):
             command=lambda: controller.show_frame("LoadCellDebugView")
         ).grid(row=2, column=0, padx=8, pady=6, sticky="nsew")
 
-        # Fixed-size "Change motor mode" button (never resizes when clicked)
         self.motor_mode_btn = tk.Button(
             grid,
-            text="Change motor mode\nMode: CLOCKWISE",
+            text="Change motor mode\nMode: COUNTERCLOCKWISE",
             font=FONT_BTN,
             bg=CARD_COLOR,
             fg=TEXT_COLOR,
@@ -2925,7 +3224,6 @@ class SettingsView(tk.Frame):
         )
         self.rumble_btn.grid(row=3, column=0, columnspan=2, padx=8, pady=6, sticky="nsew")
 
-        # Lock column and row proportions uniformly so button text changes never resize cells
         grid.grid_columnconfigure(0, weight=1, uniform="settings_col")
         grid.grid_columnconfigure(1, weight=1, uniform="settings_col")
         for r in range(4):
@@ -2990,8 +3288,7 @@ class SettingsView(tk.Frame):
         self.update_rumble_btn_ui()
         MotorPurgeModal(self, self.controller)
 
-        
-# --- Load Cell Debug, Multi-Sensor Reader & Known-Weight Calibration View (Threaded) ---
+
 class LoadCellDebugView(tk.Frame):
     def __init__(self, parent, controller):
         super().__init__(parent, bg=BG_COLOR)
@@ -3005,8 +3302,8 @@ class LoadCellDebugView(tk.Frame):
         self.selected_level = 1
         self.selected_slot = 1
         self.route_dirty = True
-        self.pending_action = None  # ("TARE", s_key, dt_pin) or ("CAL", s_key, dt_pin, known_g)
-        self.known_weight_var = tk.StringVar(value="64")
+        self.pending_action = None
+        self.known_weight_var = tk.StringVar(value="")
 
         side = tk.Frame(self, bg=CARD_COLOR, width=150)
         side.pack(side="left", fill="y", padx=5, pady=5)
@@ -3142,7 +3439,6 @@ class LoadCellDebugView(tk.Frame):
         )
         self.cal_btn.pack(side="right", padx=3)
 
-        # Inline non-blocking status banner (avoids modal messagebox deadlocks on Pi touchscreen)
         self.status_banner = tk.Label(
             cal_card, text="Ready — Select a sensor above to read, zero, or calibrate.",
             font=FONT_BODY, bg=CARD_COLOR, fg=TEXT_MUTED, anchor="w"
@@ -3188,11 +3484,6 @@ class LoadCellDebugView(tk.Frame):
                 time.sleep(0.04)
 
     def _debug_poll_worker(self):
-        """
-        Single hardware worker thread for LoadCellDebugView.
-        Handles slot routing, continuous polling, and queued Zero/Calibrate
-        actions sequentially so multiple threads never fight over _hx711_lock.
-        """
         while self.polling_active:
             try:
                 self._apply_route_if_needed()
@@ -3296,7 +3587,7 @@ class LoadCellDebugView(tk.Frame):
             self.known_weight_var.set(str(int(known_grams)))
         except ValueError:
             self.status_banner.config(
-                text="⚠ Invalid weight: Enter a positive whole gram value (e.g., 64).",
+                text="⚠ Invalid weight: Enter a positive whole gram value.",
                 fg=ALERT_COLOR
             )
             return
@@ -3387,9 +3678,12 @@ class LoadCellDebugView(tk.Frame):
         self.canvas.create_rectangle(0, 0, fill_w, h, fill=ACCENT_COLOR, outline="")
 
         self.update_job = self.after(150, self.update_sensor_ui)
+
+
 def on_closing_app():
     spice_backend.cleanup_gpio()
     app.destroy()
+
 
 if __name__ == "__main__":
     app = SpiceApp()

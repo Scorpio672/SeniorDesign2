@@ -14,7 +14,7 @@ IN3_PIN = 19  # Physical 35
 IN4_PIN = 20  # Physical 38
 MOTOR_PINS = [IN1_PIN, IN2_PIN, IN3_PIN, IN4_PIN]
 
-# 8-step half-stepping sequence (4096 half-steps = 360 deg, 1024 half-steps = 90 deg)
+# 8-step half-stepping sequence (4096 half-steps = 360 deg on motor shaft)
 STEP_SEQUENCE_HALF = [
     (1, 0, 0, 0),
     (1, 1, 0, 0),
@@ -26,8 +26,7 @@ STEP_SEQUENCE_HALF = [
     (1, 0, 0, 1)
 ]
 
-# 4-step two-phase full-stepping sequence (maximum reverse/breakaway torque)
-# 2048 full-steps = 360 deg, 512 full-steps = 90 deg
+# 4-step two-phase full-stepping sequence (2048 full-steps = 360 deg on motor shaft)
 STEP_SEQUENCE_FULL = [
     (1, 1, 0, 0),
     (0, 1, 1, 0),
@@ -39,13 +38,29 @@ STEP_SEQUENCE_FULL = [
 USE_FULL_STEP = False
 STEP_SEQUENCE = STEP_SEQUENCE_FULL if USE_FULL_STEP else STEP_SEQUENCE_HALF
 SEQ_LEN = len(STEP_SEQUENCE)
+GEAR_RATIO = 16
 
-STEPS_PER_REV = 2048 if USE_FULL_STEP else 4096
-STEPS_90_DEG = STEPS_PER_REV // 2  # 90 degrees (1024 half-steps or 512 full-steps)
+MOTOR_STEPS_PER_REV = 2048 if USE_FULL_STEP else 4096
+STEPS_PER_REV = MOTOR_STEPS_PER_REV * GEAR_RATIO
+
+
+def steps_for_angle(angle_deg, gear_ratio=GEAR_RATIO, steps_per_motor_rev=MOTOR_STEPS_PER_REV):
+    """Converts an output-shaft angle in degrees into stepper steps using the gear ratio."""
+    total_output_steps = steps_per_motor_rev * gear_ratio
+    return max(1, int(round(total_output_steps * (angle_deg / 360.0))))
+
+
+ALTERNATE_ANGLE_DEG = 45.0
+STEPS_90_DEG = steps_for_angle(90.0)
+STEPS_PER_ALT_LEG = steps_for_angle(ALTERNATE_ANGLE_DEG)
 DEFAULT_STEP_DELAY = 0.002        # Slightly slower pulse for reliable CW & CCW torque
 
+# Sign mapping: -1 = clockwise, +1 = counterclockwise
+DIR_CLOCKWISE = -1
+DIR_COUNTERCLOCKWISE = 1
+
 MOTOR_MODES = ["CLOCKWISE", "COUNTERCLOCKWISE", "ALTERNATING"]
-MOTOR_MODE = "CLOCKWISE"
+MOTOR_MODE = "COUNTERCLOCKWISE"
 
 _chip_handle = None
 _owns_handle = False
@@ -55,6 +70,14 @@ _stop_event = threading.Event()
 _motor_lock = threading.Lock()
 _continuous_thread = None
 _step_index = 0
+
+
+def _direction_for_mode(mode):
+    """Returns the initial step delta for a given motor mode."""
+    if mode == "COUNTERCLOCKWISE":
+        return DIR_COUNTERCLOCKWISE
+    # CLOCKWISE and ALTERNATING both start moving clockwise
+    return DIR_CLOCKWISE
 
 
 def get_motor_mode():
@@ -163,23 +186,25 @@ def is_stopped():
     return _stop_event.is_set()
 
 
-def _continuous_worker(delay=DEFAULT_STEP_DELAY):
+def _continuous_worker(delay=DEFAULT_STEP_DELAY, alternate_deg=ALTERNATE_ANGLE_DEG):
     """
     Dedicated high-priority stepping loop that runs uninterrupted while
     the sensor thread reads the HX711 in parallel. Dynamically reads MOTOR_MODE
     so mode changes take effect immediately:
-      - CLOCKWISE: steps forward (+1)
-      - COUNTERCLOCKWISE: steps backward (-1)
-      - ALTERNATING: turns 90 degrees (STEPS_90_DEG) each way with a brief reversal pause
+    - CLOCKWISE: steps clockwise (DIR_CLOCKWISE)
+    - COUNTERCLOCKWISE: steps counterclockwise (DIR_COUNTERCLOCKWISE)
+    - ALTERNATING: sweeps alternate_deg each way based on GEAR_RATIO with a reversal pause
     """
     global _step_index
     if not _motor_Ready:
         init_motor_gpio()
 
+    leg_steps = steps_for_angle(alternate_deg)
+
     with _motor_lock:
         try:
             last_mode = MOTOR_MODE
-            direction = -1 if last_mode == "COUNTERCLOCKWISE" else 1
+            direction = _direction_for_mode(last_mode)
             alt_counter = 0
 
             next_t = time.perf_counter()
@@ -187,7 +212,7 @@ def _continuous_worker(delay=DEFAULT_STEP_DELAY):
                 current_mode = MOTOR_MODE
                 if current_mode != last_mode:
                     last_mode = current_mode
-                    direction = -1 if current_mode == "COUNTERCLOCKWISE" else 1
+                    direction = _direction_for_mode(current_mode)
                     alt_counter = 0
 
                 if _motor_Ready:
@@ -196,7 +221,7 @@ def _continuous_worker(delay=DEFAULT_STEP_DELAY):
 
                 if current_mode == "ALTERNATING":
                     alt_counter += 1
-                    if alt_counter >= STEPS_90_DEG:
+                    if alt_counter >= leg_steps:
                         alt_counter = 0
                         direction = -direction
                         # Brief 40ms dwell while holding coil state so rotor stops before reversing
@@ -213,33 +238,35 @@ def _continuous_worker(delay=DEFAULT_STEP_DELAY):
             cleanup()
 
 
-def start_continuous(delay=DEFAULT_STEP_DELAY):
+def start_continuous(delay=DEFAULT_STEP_DELAY, alternate_deg=ALTERNATE_ANGLE_DEG):
     """Starts smooth, uninterrupted motor rotation in a background thread."""
     global _continuous_thread
     stop_motor()
     clear_stop()
     _continuous_thread = threading.Thread(
-        target=_continuous_worker, args=(delay,), daemon=True
+        target=_continuous_worker, args=(delay, alternate_deg), daemon=True
     )
     _continuous_thread.start()
 
 
-def rotate_motor(steps, delay=DEFAULT_STEP_DELAY):
+def rotate_motor(steps, delay=DEFAULT_STEP_DELAY, alternate_deg=ALTERNATE_ANGLE_DEG):
     """
     Rotates the motor for a fixed number of steps smoothly using the current MOTOR_MODE:
-      - CLOCKWISE: steps forward (+1)
-      - COUNTERCLOCKWISE: steps backward (-1)
-      - ALTERNATING: turns 90 degrees (STEPS_90_DEG) each way
+    - CLOCKWISE: steps clockwise (DIR_CLOCKWISE)
+    - COUNTERCLOCKWISE: steps counterclockwise (DIR_COUNTERCLOCKWISE)
+    - ALTERNATING: sweeps alternate_deg each way based on GEAR_RATIO
     """
     global _step_index
     if not _motor_Ready:
         init_motor_gpio()
 
+    leg_steps = steps_for_angle(alternate_deg)
+
     clear_stop()
     with _motor_lock:
         try:
             mode = MOTOR_MODE
-            direction = -1 if mode == "COUNTERCLOCKWISE" else 1
+            direction = _direction_for_mode(mode)
             alt_counter = 0
 
             next_t = time.perf_counter()
@@ -253,7 +280,7 @@ def rotate_motor(steps, delay=DEFAULT_STEP_DELAY):
 
                 if mode == "ALTERNATING":
                     alt_counter += 1
-                    if alt_counter >= STEPS_90_DEG:
+                    if alt_counter >= leg_steps:
                         alt_counter = 0
                         direction = -direction
                         time.sleep(0.04)

@@ -47,7 +47,7 @@ def init_hardware():
         if not LGPIO_AVAILABLE:
             raise ImportError("lgpio module not found")
         h = lgpio.gpiochip_open(4)
-        
+
         # Explicitly claim input pins
         lgpio.gpio_claim_input(h, MUX_DT_PIN)
         lgpio.gpio_claim_input(h, BASE_DT_PIN)
@@ -83,6 +83,7 @@ def reset_level_shift_register():
         lgpio.gpio_write(h, CNT_RST, 1)
         time.sleep(0.001)
 
+
 def set_rumble(active=False):
     """Controls the rumble/agitator motor on GPIO 21."""
     global RUMBLE_STATE
@@ -116,6 +117,54 @@ def stop_dispensing_hardware():
     """Immediately stops the stepper motor, rumble motor, and clears level tokens."""
     stop_motor()
     deactivate_hardware_slots()
+
+
+def _opposite_motor_mode(current_mode):
+    mode_upper = str(current_mode or "").upper()
+    if "COUNTER" in mode_upper or "CCW" in mode_upper:
+        return "CLOCKWISE"
+    return "COUNTERCLOCKWISE"
+
+
+def release_gear_tension(steps=16, delay=0.0012):
+    """
+    Steps the currently routed stepper motor backward after dispensing
+    to relieve mechanical tension in the gears, then clears active slot routing.
+    """
+    n_steps = abs(int(steps))
+    if n_steps == 0:
+        stop_dispensing_hardware()
+        return
+
+    set_rumble(False)
+    clear_stop()
+
+    orig_mode = stepperMotor.get_motor_mode() if hasattr(stepperMotor, "get_motor_mode") else None
+    target_mode = _opposite_motor_mode(orig_mode) if orig_mode else None
+
+    try:
+        if hasattr(stepperMotor, "reverse_motor"):
+            stepperMotor.reverse_motor(n_steps, delay=delay)
+        elif hasattr(stepperMotor, "step_backward"):
+            stepperMotor.step_backward(n_steps, delay=delay)
+        elif target_mode and hasattr(stepperMotor, "set_motor_mode"):
+            stepperMotor.set_motor_mode(target_mode)
+            rotate_motor(n_steps, delay=delay)
+        elif target_mode and hasattr(stepperMotor, "cycle_motor_mode"):
+            for _ in range(4):
+                if stepperMotor.get_motor_mode() == target_mode:
+                    break
+                stepperMotor.cycle_motor_mode()
+            rotate_motor(n_steps, delay=delay)
+        else:
+            rotate_motor(-n_steps, delay=delay)
+    finally:
+        if orig_mode and hasattr(stepperMotor, "set_motor_mode"):
+            try:
+                stepperMotor.set_motor_mode(orig_mode)
+            except Exception:
+                pass
+        stop_dispensing_hardware()
 
 
 def reset_hx711_bus():
@@ -176,6 +225,7 @@ def select_hardware_slot(level, location, reset_sck=True):
             # 5. Only reset shared SCK bus when reading MUX_DT_PIN, NOT when using BASE_DT_PIN
             if reset_sck:
                 reset_hx711_bus()
+
 
 def read_hx711(dt_pin=BASE_DT_PIN, timeout=0.5):
     """
@@ -280,7 +330,7 @@ def cleanup_gpio():
         try:
             deactivate_hardware_slots()
             close_motor_gpio()
-            
+
             # Explicitly free input pins
             lgpio.gpio_free(h, MUX_DT_PIN)
             lgpio.gpio_free(h, BASE_DT_PIN)
@@ -294,7 +344,7 @@ def cleanup_gpio():
             lgpio.gpio_free(h, MUX_B1)
             lgpio.gpio_free(h, MUX_B2)
             lgpio.gpio_free(h, RUMBLE)
-            
+
             lgpio.gpiochip_close(h)
         except Exception as e:
             print(f"Error during GPIO cleanup: {e}")
@@ -304,11 +354,12 @@ def run_motor_test():
     """Runs the stepper motor for 4096 steps (1 revolution) smoothly in a background thread."""
     threading.Thread(target=lambda: rotate_motor(4096, delay=0.0012), daemon=True).start()
 
+
 def run_slot_motor_test(level=1, location=1, steps=4096, use_rumble=False, on_complete=None):
     """
     Routes the flip-flop token to `level` (1..3) and sets the 3-bit DEMUX to
     `location` (1..8), spins the stepper motor for `steps` (4096 = 1 rev),
-    and deactivates the hardware slots when finished.
+    releases gear tension, and deactivates the hardware slots when finished.
     """
     def _worker():
         try:
@@ -318,6 +369,10 @@ def run_slot_motor_test(level=1, location=1, steps=4096, use_rumble=False, on_co
             if use_rumble:
                 set_rumble(True)
             rotate_motor(steps, delay=0.0012)
+            time.sleep(0.05)
+            select_hardware_slot(level, location, reset_sck=False)
+            time.sleep(0.03)
+            release_gear_tension(steps=16, delay=0.0012)
         finally:
             stop_dispensing_hardware()
             if on_complete:
